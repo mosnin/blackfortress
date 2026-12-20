@@ -1,0 +1,73 @@
+lockfileVersion: '9.0'
+
+settings:
+  autoInstallPeers: true
+  excludeLinksFromLockfile: false
+
+importers:
+
+  .:
+    dependencies:
+      semver:
+        specifier: ^7.5.0
+        version: 7.5.1
+      ws:
+        specifier: ^8.0.0
+        version: 8.17.0(bufferutil@4.0.8)
+    devDependencies:
+      '@acme/shared':
+        specifier: workspace:*
+        version: link:packages/shared
+
+  packages/shared:
+    dependencies:
+      nanoid:
+        specifier: 3.1.30
+        version: 3.1.30
+
+packages:
+
+  bufferutil@4.0.8:
+    resolution: {integrity: sha512-fakeintegrityvalueHHHH==}
+    engines: {node: '>=6.14.2'}
+
+  lru-cache@6.0.0:
+    resolution: {integrity: sha512-fakeintegrityvalueIIII==}
+    engines: {node: '>=10'}
+
+  nanoid@3.1.30:
+    resolution: {integrity: sha512-fakeintegrityvalueJJJJ==}
+    engines: {node: ^10 || ^12 || ^13.7 || ^14 || >=15.0.1}
+    hasBin: true
+
+  semver@7.5.1:
+    resolution: {integrity: sha512-fakeintegrityvalueKKKK==}
+    engines: {node: '>=10'}
+    hasBin: true
+
+  ws@8.17.0:
+    resolution: {integrity: sha512-fakeintegrityvalueLLLL==}
+    engines: {node: '>=10.0.0'}
+    peerDependencies:
+      bufferutil: ^4.0.1
+    peerDependenciesMeta:
+      bufferutil:
+        optional: true
+
+snapshots:
+
+  bufferutil@4.0.8: {}
+
+  lru-cache@6.0.0:
+    dependencies:
+      yallist: 4.0.0
+
+  nanoid@3.1.30: {}
+
+  semver@7.5.1:
+    dependencies:
+      lru-cache: 6.0.0
+
+  ws@8.17.0(bufferutil@4.0.8):
+    optionalDependencies:
+      bufferutil: 4.0.8

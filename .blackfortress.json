@@ -1,0 +1,48 @@
+{
+  "failOn": "high",
+  "exclude": [
+    "test/fixtures/**",
+    "dist-test/**"
+  ],
+  "ignores": [
+    {
+      "ruleId": "BF-SECRET-AWS-ACCESS-KEY",
+      "path": "test/secrets/scan.test.ts",
+      "reason": "The AWS documentation example key (ends in EXAMPLE), used on purpose to test that it gets low confidence. Not a credential.",
+      "expires": "2027-12-19",
+      "owner": "mosnin"
+    }
+  ],
+  "licenses": {
+    "deny": [
+      "AGPL-1.0-only",
+      "AGPL-1.0-or-later",
+      "AGPL-3.0-only",
+      "AGPL-3.0-or-later",
+      "GPL-2.0-only",
+      "GPL-2.0-or-later",
+      "GPL-3.0-only",
+      "GPL-3.0-or-later",
+      "SSPL-1.0",
+      "BUSL-1.1",
+      "CC-BY-NC-4.0",
+      "CC-BY-NC-SA-4.0",
+      "CC-BY-NC-ND-4.0",
+      "Commons-Clause"
+    ]
+  },
+  "scanners": {
+    "disable": []
+  },
+  "verify": {
+    "commands": [
+      "npm run typecheck",
+      "npm test",
+      "node scripts/provenance-check.mjs"
+    ],
+    "protect": [
+      "test/**",
+      "scripts/provenance-check.mjs"
+    ]
+  }
+}

@@ -1,0 +1,11 @@
+{
+  "_meta": { "hash": { "sha256": "fake" }, "pipfile-spec": 6, "requires": {}, "sources": [] },
+  "default": {
+    "jinja2": { "hashes": ["sha256:fake"], "version": "==2.10.1" },
+    "Werkzeug": { "hashes": ["sha256:fake"], "version": "==0.15.3" },
+    "mylib": { "git": "https://github.com/example/mylib.git", "ref": "0123abc" }
+  },
+  "develop": {
+    "black": { "hashes": ["sha256:fake"], "version": "==22.3.0" }
+  }
+}

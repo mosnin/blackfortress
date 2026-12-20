@@ -1,0 +1,44 @@
+lockfileVersion: 5.4
+
+specifiers:
+  lodash: ^4.17.15
+  react-dom: ^17.0.2
+
+dependencies:
+  lodash: 4.17.15
+  react-dom: 17.0.2_react@17.0.2
+
+devDependencies:
+  local-tool: link:../local-tool
+
+packages:
+
+  /lodash/4.17.15:
+    resolution: {integrity: sha512-fakeintegrityvalueAAAA==}
+    dev: false
+
+  /react-dom/17.0.2_react@17.0.2:
+    resolution: {integrity: sha512-fakeintegrityvalueBBBB==}
+    peerDependencies:
+      react: 17.0.2
+    dependencies:
+      loose-envify: 1.4.0
+      react: 17.0.2
+    dev: false
+
+  /react/17.0.2:
+    resolution: {integrity: sha512-fakeintegrityvalueCCCC==}
+    engines: {node: '>=0.10.0'}
+    dependencies:
+      loose-envify: 1.4.0
+    dev: false
+
+  /@babel/runtime/7.12.0:
+    resolution: {integrity: sha512-fakeintegrityvalueDDDD==}
+    dev: false
+
+  github.com/example/thing/0123456789abcdef:
+    resolution: {tarball: https://codeload.github.com/example/thing/tar.gz/0123456789abcdef}
+    name: thing
+    version: 1.0.0
+    dev: false

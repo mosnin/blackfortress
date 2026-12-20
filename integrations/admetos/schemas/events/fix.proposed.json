@@ -1,0 +1,114 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://blackfortress.invalid/schemas/events/fix.proposed.json",
+  "title": "com.admetos.blackfortress.fix.proposed data",
+  "description": "A pull request that fixes one or more findings is open, and a re-scan of its branch no longer shows them and adds no new finding. The evidence hash pins the verification record.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "findings",
+    "repository",
+    "pullRequest",
+    "branch",
+    "evidenceSha256",
+    "verificationScan"
+  ],
+  "properties": {
+    "findings": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 50,
+      "items": {
+        "$ref": "#/$defs/findingUrn"
+      }
+    },
+    "repository": {
+      "$ref": "#/$defs/repository"
+    },
+    "pullRequest": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "branch": {
+      "$ref": "#/$defs/ref"
+    },
+    "headCommit": {
+      "$ref": "#/$defs/commit"
+    },
+    "evidenceSha256": {
+      "$ref": "#/$defs/sha256"
+    },
+    "verificationScan": {
+      "$ref": "#/$defs/scanUrn"
+    }
+  },
+  "$defs": {
+    "repository": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "fullName"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[0-9]{1,20}$"
+        },
+        "fullName": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9-]{1,39}/[A-Za-z0-9._-]{1,100}$"
+        }
+      }
+    },
+    "commit": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{40}$"
+    },
+    "ref": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9._/-]{1,250}$"
+    },
+    "sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "scanUrn": {
+      "type": "string",
+      "maxLength": 256,
+      "pattern": "^urn:admetos:blackfortress:scan:[A-Za-z0-9._~-]{1,128}$"
+    },
+    "findingUrn": {
+      "type": "string",
+      "maxLength": 256,
+      "pattern": "^urn:admetos:blackfortress:finding:[A-Za-z0-9._~-]{1,128}$"
+    },
+    "fingerprint": {
+      "type": "string",
+      "pattern": "^bf1:[0-9a-f]{32}$"
+    },
+    "severity": {
+      "enum": [
+        "critical",
+        "high",
+        "medium",
+        "low",
+        "info"
+      ]
+    },
+    "kind": {
+      "enum": [
+        "dependency",
+        "secret",
+        "code",
+        "config",
+        "license",
+        "policy"
+      ]
+    },
+    "count": {
+      "type": "integer",
+      "minimum": 0
+    }
+  }
+}

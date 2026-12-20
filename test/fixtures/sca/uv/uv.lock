@@ -1,0 +1,46 @@
+version = 1
+requires-python = ">=3.11"
+
+[[package]]
+name = "certifi"
+version = "2022.12.7"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/certifi-2022.12.7.tar.gz", hash = "sha256:0000", size = 156897 }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/certifi-2022.12.7-py3-none-any.whl", hash = "sha256:1111", size = 155255 },
+]
+
+[[package]]
+name = "idna"
+version = "3.6"
+source = { registry = "https://pypi.org/simple" }
+
+[[package]]
+name = "uv-app"
+version = "0.1.0"
+source = { editable = "." }
+dependencies = [
+    { name = "requests" },
+]
+
+[package.optional-dependencies]
+dev = [
+    { name = "certifi" },
+]
+
+[package.metadata]
+requires-dist = [{ name = "requests", specifier = ">=2.31" }]
+
+[[package]]
+name = "requests"
+version = "2.31.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "certifi" },
+    { name = "idna" },
+]
+
+[[package]]
+name = "vendored"
+version = "1.0.0"
+source = { git = "https://github.com/example/vendored?rev=main#0123456789abcdef" }

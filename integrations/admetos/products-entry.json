@@ -1,0 +1,16 @@
+{
+  "slug": "blackfortress",
+  "name": "BlackFortress",
+  "category": "Infrastructure",
+  "url": null,
+  "tagline": "Know whether your software is safe to ship.",
+  "description": "Check dependencies, secrets, code, configuration and licenses in every change, and get fixes proven by a fresh scan. BlackFortress gives people and their coding agents one clear answer before software ships.",
+  "capabilities": [
+    "Dependency and license checks",
+    "Secret, code and configuration scans",
+    "Fixes verified by a re-scan"
+  ],
+  "related": ["symbolic"],
+  "source": null,
+  "visual": "scene-6"
+}

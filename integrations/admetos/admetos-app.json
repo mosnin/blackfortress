@@ -1,0 +1,181 @@
+{
+  "$schema": "https://admetos.org/schemas/admetos.app.schema.json",
+  "manifestVersion": 1,
+  "id": "blackfortress",
+  "name": "BlackFortress",
+  "description": "Finds vulnerable dependencies, exposed secrets, risky code and configuration, and license conflicts in the software people and agents ship, and proposes fixes proven by a re-scan.",
+  "homepage": "https://blackfortress.invalid",
+  "publisher": {
+    "name": "Admetos",
+    "url": "https://admetos.org",
+    "firstParty": true
+  },
+  "auth": {
+    "redirectUris": [
+      "https://blackfortress.invalid/api/auth/callback/admetos"
+    ],
+    "backchannelLogoutUri": "https://blackfortress.invalid/api/auth/backchannel-logout",
+    "scopes": [
+      "openid",
+      "profile",
+      "email",
+      "org:read",
+      "events:publish",
+      "events:subscribe",
+      "connections:use"
+    ],
+    "agents": {
+      "scopes": [
+        "org:read",
+        "connections:use"
+      ]
+    }
+  },
+  "events": {
+    "publishes": [
+      {
+        "type": "com.admetos.blackfortress.scan.completed",
+        "description": "A scan of a repository at one commit finished, with its verdict and finding counts.",
+        "schema": "https://blackfortress.invalid/schemas/events/scan.completed.json"
+      },
+      {
+        "type": "com.admetos.blackfortress.finding.opened",
+        "description": "A scan found a security finding that was not active before.",
+        "schema": "https://blackfortress.invalid/schemas/events/finding.opened.json"
+      },
+      {
+        "type": "com.admetos.blackfortress.finding.resolved",
+        "description": "A finding is no longer active: a full-coverage scan no longer shows it, or a person accepted the risk.",
+        "schema": "https://blackfortress.invalid/schemas/events/finding.resolved.json"
+      },
+      {
+        "type": "com.admetos.blackfortress.fix.proposed",
+        "description": "A fix pull request is open, and a re-scan of its branch no longer shows the finding.",
+        "schema": "https://blackfortress.invalid/schemas/events/fix.proposed.json"
+      }
+    ],
+    "subscribes": [
+      {
+        "filter": "com.admetos.connections.github.push",
+        "endpoint": "https://blackfortress.invalid/api/admetos/events"
+      },
+      {
+        "filter": "com.admetos.connections.github_pull_request.changed",
+        "endpoint": "https://blackfortress.invalid/api/admetos/events"
+      },
+      {
+        "filter": "com.admetos.connections.github_workflow_run.completed",
+        "endpoint": "https://blackfortress.invalid/api/admetos/events"
+      }
+    ]
+  },
+  "mcp": {
+    "url": "https://blackfortress.invalid/api/mcp",
+    "tools": [
+      {
+        "name": "scan_repository",
+        "effect": "write",
+        "compensation": "none",
+        "output": "untrusted"
+      },
+      {
+        "name": "list_findings",
+        "effect": "read",
+        "output": "untrusted"
+      },
+      {
+        "name": "get_finding",
+        "effect": "read",
+        "target": {
+          "argument": "finding"
+        },
+        "output": "untrusted"
+      },
+      {
+        "name": "plan_fix",
+        "effect": "read",
+        "target": {
+          "argument": "finding"
+        },
+        "output": "untrusted"
+      },
+      {
+        "name": "verify_fix",
+        "effect": "write",
+        "target": {
+          "argument": "finding"
+        },
+        "compensation": "none",
+        "observe": {
+          "tool": "get_finding",
+          "arguments": {
+            "finding": "/arguments/finding"
+          }
+        },
+        "output": "untrusted"
+      },
+      {
+        "name": "accept_risk",
+        "effect": "write",
+        "target": {
+          "argument": "finding"
+        },
+        "compensation": {
+          "tool": "remove_risk_acceptance",
+          "arguments": {
+            "finding": "/arguments/finding"
+          }
+        },
+        "observe": {
+          "tool": "get_finding",
+          "arguments": {
+            "finding": "/arguments/finding"
+          }
+        },
+        "output": "trusted"
+      },
+      {
+        "name": "remove_risk_acceptance",
+        "effect": "write",
+        "target": {
+          "argument": "finding"
+        },
+        "compensation": "manual",
+        "observe": {
+          "tool": "get_finding",
+          "arguments": {
+            "finding": "/arguments/finding"
+          }
+        },
+        "output": "trusted"
+      },
+      {
+        "name": "open_fix_pull_request",
+        "effect": "external",
+        "target": {
+          "argument": "finding"
+        },
+        "compensation": "manual",
+        "output": "untrusted"
+      }
+    ]
+  },
+  "objects": [
+    {
+      "kind": "finding",
+      "is": "work",
+      "url": "https://blackfortress.invalid/findings/{id}",
+      "description": "One security finding in one repository, open until fixed or accepted."
+    },
+    {
+      "kind": "scan",
+      "is": "run",
+      "url": "https://blackfortress.invalid/scans/{id}",
+      "description": "One scan of one repository at one commit."
+    }
+  ],
+  "categories": [
+    "security",
+    "developer-tools"
+  ]
+}

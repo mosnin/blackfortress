@@ -1,0 +1,40 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: web
+spec:
+  template:
+    spec:
+      hostNetwork: true
+      hostPID: true
+      volumes:
+        - name: host
+          hostPath:
+            path: /var/lib
+      containers:
+        - name: app
+          image: nginx:latest
+          securityContext:
+            privileged: true
+            capabilities:
+              add: ["SYS_ADMIN", "NET_BIND_SERVICE"]
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: rooty
+spec:
+  securityContext:
+    runAsUser: 0
+  containers:
+    - name: main
+      image: registry.example.com/team/app
+      securityContext:
+        allowPrivilegeEscalation: false
+        capabilities:
+          add:
+            - CAP_NET_ADMIN
+      resources:
+        limits:
+          cpu: 500m
+          memory: 128Mi

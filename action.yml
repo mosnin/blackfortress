@@ -1,0 +1,113 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 mosnin
+#
+# BlackFortress GitHub Action: scan the checked-out repository, write SARIF,
+# optionally upload it to code scanning, and fail the job on the verdict.
+# Uploading SARIF needs `permissions: security-events: write` in the calling job.
+# Action pins are full commit SHAs; Dependabot (github-actions ecosystem)
+# should keep them current, and each pin should be re-verified on update.
+
+name: BlackFortress security scan
+description: Dependency, secret, code, configuration and license scanning with a pass, fail or hold verdict.
+author: mosnin
+branding:
+  icon: shield
+  color: gray-dark
+
+inputs:
+  path:
+    description: Directory to scan, relative to the workspace.
+    required: false
+    default: "."
+  fail-on:
+    description: Lowest severity that fails the job (critical, high, medium, low, info). Empty means the policy file's failOn.
+    required: false
+    default: ""
+  format:
+    description: Extra report written next to the SARIF (json, sarif, markdown, cyclonedx, agent).
+    required: false
+    default: markdown
+  upload-sarif:
+    description: Upload the SARIF log to GitHub code scanning.
+    required: false
+    default: "false"
+  offline:
+    description: Do not contact the OSV advisory service. Dependency matching is then partial unless the cache covers it, and the verdict is hold.
+    required: false
+    default: "false"
+  allow-partial:
+    description: Do not fail the job on a hold verdict (incomplete coverage).
+    required: false
+    default: "false"
+
+outputs:
+  verdict:
+    description: pass, fail or hold (error when the scan could not run).
+    value: ${{ steps.scan.outputs.verdict }}
+  sarif:
+    description: Path to the SARIF 2.1.0 log.
+    value: ${{ steps.scan.outputs.sarif }}
+  report:
+    description: Path to the report in the requested format.
+    value: ${{ steps.scan.outputs.report }}
+  result-sha256:
+    description: resultSha256 of the scan, for pinning.
+    value: ${{ steps.scan.outputs.result-sha256 }}
+
+runs:
+  using: composite
+  steps:
+    - name: Set up Node.js 22
+      uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+      with:
+        node-version: "22"
+
+    - name: Build BlackFortress
+      shell: bash
+      working-directory: ${{ github.action_path }}
+      run: |
+        set -euo pipefail
+        if [ ! -f dist/cli.js ]; then
+          npm ci --ignore-scripts --no-audit --no-fund
+          npx tsc -p tsconfig.json
+        fi
+
+    - name: Scan
+      id: scan
+      shell: bash
+      env:
+        BF_PATH: ${{ inputs.path }}
+        BF_FAIL_ON: ${{ inputs.fail-on }}
+        BF_FORMAT: ${{ inputs.format }}
+        BF_OFFLINE: ${{ inputs.offline }}
+        BF_CACHE_DIR: ${{ runner.temp }}/blackfortress-cache
+        BF_OUTPUT_DIR: ${{ runner.temp }}/blackfortress
+        BF_MODE: scan
+      run: node "$GITHUB_ACTION_PATH/scripts/action-run.mjs"
+
+    - name: Upload SARIF
+      if: ${{ inputs.upload-sarif == 'true' && steps.scan.outputs.sarif != '' }}
+      uses: github/codeql-action/upload-sarif@51f77329afa6477de8c49fc9c7046c15b9a4e79d # v3.29.5
+      with:
+        sarif_file: ${{ steps.scan.outputs.sarif }}
+        category: blackfortress
+
+    - name: Enforce verdict
+      shell: bash
+      env:
+        VERDICT: ${{ steps.scan.outputs.verdict }}
+        ALLOW_PARTIAL: ${{ inputs.allow-partial }}
+      run: |
+        set -euo pipefail
+        case "$VERDICT" in
+          pass) echo "BlackFortress verdict: pass" ;;
+          hold)
+            if [ "$ALLOW_PARTIAL" = "true" ]; then
+              echo "::warning::BlackFortress verdict: hold (coverage incomplete; allowed by allow-partial)"
+            else
+              echo "::error::BlackFortress verdict: hold. Coverage was incomplete, so a clean result proves nothing."
+              exit 1
+            fi ;;
+          fail) echo "::error::BlackFortress verdict: fail"; exit 1 ;;
+          *) echo "::error::BlackFortress could not complete the scan"; exit 2 ;;
+        esac

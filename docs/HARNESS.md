@@ -1,0 +1,97 @@
+# The BlackFortress meta-harness
+
+The harness turns scan results into work an agent can do safely, and refuses to call that work done until a re-scan proves it. It lives in `src/harness/` and is reached through the `bf` command and the MCP tools. Its library entry point is `src/harness/index.ts`.
+
+## The loop
+
+1. `bf scan . --format json --output .blackfortress/baseline.json` saves a sealed baseline. Its `resultSha256` is the pin. Keep it somewhere the agent cannot edit (the pull request description, a CI log, a chat with a person).
+2. `bf fix-plan --from .blackfortress/baseline.json` prints plans.
+3. The agent applies one plan on a branch.
+4. `bf verify --baseline .blackfortress/baseline.json --pin <resultSha256> --run-commands` re-scans and decides.
+5. The agent hands off the evidence path and hash.
+
+## Fix plans (`planFixes(result, root)`)
+
+Only active findings are planned; suppressed ones are skipped. Plans are sorted by severity, then rotations first, then upgrades, edits, license and policy items.
+
+| Kind | Grouping | Contents | Automatable |
+|---|---|---|---|
+| `upgrade` | One per (manifest, ecosystem, package). Every advisory on that package in that manifest is folded in. | Target: the highest `fix.targetVersion` across the grouped advisories (compared with the ecosystem's version rules), so one upgrade clears all of them. Package manager commands, the working directory, and the files expected to change: the lockfile plus its sibling manifest when it exists (package.json, pyproject.toml, Cargo.toml, go.mod, Gemfile, composer.json, Pipfile). | Yes when every advisory has a fixed version and a command is known. |
+| `rotate-secret` | One per secret finding. | Rotate at the provider (a person), remove from code, load from the environment or a secret manager, document the variable name, purge history with a rewrite tool, check access logs. | Never. `requiresHuman` is true. |
+| `edit` | One per code or configuration finding. | The rule's remediation, the location, and a reminder that ignores and `bf-ignore` comments are not fixes. | As the rule says (`fix.automatable`). |
+| `replace-license` | One per license finding. | Replace the dependency, or have a person change the license policy. | Never. |
+| `policy` | One per expired or over-long ignore. | Fix the covered findings or have a person renew the ignore. | Never. |
+
+Plans never contain snippets, so a secret cannot leak through a plan.
+
+## Fix verification (`verifyFix(opts)`)
+
+Inputs: `root`, `baseline` (path), optional `baselineSha256` (the pin), `targets` (fingerprints; default every active baseline finding at or above `failOn`), `failOn` (the strictest of this option, the working-tree policy, the policy committed at `baseRef` and the baseline; no single editable input can lower the bar), `runCommands`, `commandTimeoutMs` (default 10 minutes per command), `baseRef` (default `HEAD`).
+
+Checks, in order. Any **rejection** makes the verdict `rejected`; otherwise any **hold** makes it `hold`; otherwise `verified`.
+
+| Check | Outcome |
+|---|---|
+| The baseline's `resultSha256` matches its content. | Reject: the baseline was edited. |
+| The baseline matches the pin, when one is given. | Reject: a swapped baseline. Without a pin: hold when the baseline file is inside the scanned tree (anyone who can edit the tree can rewrite and re-seal it); a note otherwise. The MCP `verify_fix` tool pins to the result of the last `scan_repository` call in the same server session. |
+| Each target is absent from the re-scan. | Reject when still present. |
+| A target is present but suppressed (policy ignore or inline `bf-ignore`). | Reject: "suppressed instead of fixed". |
+| A target is absent, but its file still exists and is no longer scanned (new exclude, new `.gitignore` entry, padded past the size limit). | Reject: "hidden instead of fixed". |
+| A target is absent, but the scanner that finds it did not run fully. | Hold: unconfirmed. |
+| No new active finding at or above `failOn`. | Reject for each new one. |
+| A scanner that ran in the baseline is disabled in the policy now. | Reject. |
+| Coverage of any scanner is worse than in the baseline (ran > partial > skipped > failed). | Hold. |
+| No protected test file was deleted, compared with `baseRef` (`git diff --diff-filter=D`). | Reject per deleted file. |
+| `verify.commands` in the policy equal the ones committed at `baseRef`. | Reject: a person must commit policy changes first. |
+| No scanner disable and no exclude glob was added to the policy compared with `baseRef` (a new, untracked policy file counts). | Reject: a person must commit policy changes first. |
+| With `runCommands`, each `verify.commands` entry exits 0. | Reject on a non-zero exit, hold on a timeout. |
+
+Protected files: `test/**`, `tests/**`, `__tests__/**`, `spec/**`, `*.test.*`, `*.spec.*`, `*_test.go`, `test_*.py`, `*_test.py`, `*Test.java`, plus `verify.protect` from the current policy and from the policy at `baseRef`. Each glob is matched against the path and every trailing part of it, so `test/**` also covers `packages/api/test/x.js`.
+
+### Why `sh -c` is acceptable here
+
+`verify.commands` are read only from `.blackfortress.json`. That file is written by the repository owner and has the same trust level as a `package.json` script or a Makefile. Commands are never taken from findings, advisories, external tool output, MCP arguments or command-line flags. The verify run also refuses to run commands that differ from the committed policy. Commands run in the repository root with the caller's environment, a timeout, and a 32 MiB output cap. Only the exit code, duration, output hashes and a redacted 40-line tail are recorded.
+
+### Evidence
+
+Each run writes `.blackfortress/evidence/<n>.json`, `<n>.md` and `<n>.scan.json`, whatever the verdict. `<n>.json` is canonical JSON (keys sorted, no whitespace) with a `sha256` field: the sha256 of the canonical JSON of the document with that field set to `""`. It records the baseline and after `resultSha256`, `inputSha256`, git HEAD (or null), every target's outcome, new findings, deleted protected files, command records, the verdict and the reasons. `documentHashValid()` re-checks a file.
+
+### What verification cannot see
+
+- Untracked test files deleted during the fix (git does not know them).
+- Behaviour the verify commands do not exercise.
+- Whether a secret was rotated at the provider. That needs a person.
+- A fix made in a commit that is already part of `baseRef`. Pass the commit the baseline was taken at as `baseRef` when the agent commits as it goes.
+
+## Routine runs (`runRoutine(opts)`)
+
+See [ROUTINES.md](ROUTINES.md).
+
+## Agent installation (`installAgent(opts)`)
+
+| Agent | Files |
+|---|---|
+| claude | `.mcp.json` (merge `mcpServers.blackfortress`), `.claude/skills/blackfortress/SKILL.md` (copy) |
+| cursor | `.cursor/mcp.json` (merge) |
+| codex, generic | `AGENTS.md`: the skill text between `<!-- blackfortress:start -->` and `<!-- blackfortress:end -->`. Existing text outside the markers is kept; the section is replaced in place on later runs. |
+| `hooks: true` | `.claude/settings.json`: appends `{ "matcher": "Write|Edit|MultiEdit|NotebookEdit", "hooks": [{ "type": "command", "command": "node <install dir>/dist/cli.js hook || exit 2" }] }` to `hooks.PreToolUse`. An entry that already runs `bf hook` (or `blackfortress hook`, or `cli.js hook`) is not duplicated: its matcher is widened to the current one, and a command an earlier install wrote is replaced with the current one (a hand-written command is kept). Other hooks and settings are kept. |
+
+The MCP server command is `node <install dir>/dist/cli.js mcp` (modes `auto` and `local`, from a checkout or from `node_modules` alike), or `npx -y blackfortress@<exact version> mcp` with `mode: "npx"`. The hook command follows the same choice and ends in `|| exit 2`: Claude Code treats exit codes other than 0 and 2 as non-blocking, so without it a hook that cannot start (missing package, registry error) would let the write through. BlackFortress is not on the npm registry yet, so `npx` mode only works after a release is published. Invalid JSON in a file to merge stops the install with an error and the file is left untouched. The result lists the files that changed; a second run returns an empty list.
+
+Codex reads MCP servers from its own user configuration, which BlackFortress does not edit. Add the server there by hand if you want MCP rather than the `bf` command.
+
+## Risk acceptance (`addIgnore(root, rule)`)
+
+Appends one ignore to `.blackfortress.json`. The rule needs a fingerprint, rule id or path (a match-everything path also needs a rule id or fingerprint), a reason of at least 10 characters, and an expiry date from today up to 365 days ahead. Duplicates are refused. Other keys in the file are kept. A malformed policy file is never rewritten. Agents should only call this with a reason and expiry a person gave them.
+
+## Pre-write hook (`hookCheck(stdinJson)`)
+
+Input: the Claude Code PreToolUse event (`tool_name`, `tool_input`).
+
+- `Write`: scans `content`. `Edit`: scans `new_string`. `MultiEdit`: scans each `edits[].new_string`. The file path is used for the rules' path heuristics.
+- Deny: a high or critical secret that is not inline-suppressed and has confidence of at least 0.5.
+- Ask: a medium match, or a high or critical one that is suppressed or low-confidence (for example in a test fixture).
+- Allow: nothing found, or any other tool.
+- The reason names the rule, the severity, the line and which part of the input; it never contains the value.
+- Fail closed: malformed JSON, a missing `tool_name`, or a write tool with missing or mistyped fields is denied. Malformed input that names another tool is allowed.
+- `toClaudeHookOutput()` maps `deny` and `ask` to `hookSpecificOutput.permissionDecision`. `allow` maps to `{}`, so the person's own permission prompts still apply.

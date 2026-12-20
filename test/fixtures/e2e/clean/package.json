@@ -1,0 +1,7 @@
+{
+  "name": "bf-e2e-clean",
+  "version": "1.0.0",
+  "private": true,
+  "license": "MIT",
+  "dependencies": { "ms": "2.1.3" }
+}
