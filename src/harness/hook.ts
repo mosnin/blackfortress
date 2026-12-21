@@ -8,6 +8,7 @@
 // denied (fail closed); every other tool is allowed.
 
 import { severityAtLeast, type Finding } from "../model.js";
+import { isExamplePath, isLockfile, isMinifiedName, isTestPath } from "../rules/paths.js";
 import { scanSecrets } from "../secrets/index.js";
 import type { HookDecision, HookFindingRef } from "./types.js";
 
@@ -57,6 +58,14 @@ function piecesFor(tool: string, input: Record<string, unknown>): Piece[] | null
   return out;
 }
 
+/** A path with the same file type and nothing that marks it as a test, an example or documentation. */
+function placeless(path: string): string {
+  const base = (path.split(/[\\/]/).pop() ?? "").replace(/\.(?:example|sample|template|tmpl|dist|test|spec)(?=\.|$)/gi, "");
+  if (/^\.env/i.test(base)) return ".env";
+  const ext = /\.\w{1,12}$/.exec(base)?.[0] ?? "";
+  return /^\.(?:md|mdx|rst|adoc)$/i.test(ext) ? "text.txt" : `file${ext}`;
+}
+
 function deny(reason: string, findings: HookFindingRef[] = []): HookDecision {
   return { decision: "deny", reason, findings };
 }
@@ -88,8 +97,16 @@ export function hookCheck(stdinJson: string): HookDecision {
 
   const blocking: { f: Finding; label: string }[] = [];
   const asking: { f: Finding; label: string }[] = [];
+  const ratedByPlace = (isTestPath(filePath) || isExamplePath(filePath)) && !isLockfile(filePath) && !isMinifiedName(filePath);
   for (const piece of pieces) {
-    for (const f of scanSecrets(filePath, piece.text)) {
+    const found = scanSecrets(filePath, piece.text);
+    const known = new Set(found.filter((f) => severityAtLeast(f.severity, "medium") || f.suppressed).map((f) => `${f.ruleId}:${f.location?.startLine}`));
+    // The scan rates a value low when only its place (tests, examples, docs)
+    // speaks against it. It is about to be written, so a person can still say.
+    for (const f of ratedByPlace ? scanSecrets(placeless(filePath), piece.text) : []) {
+      if (!f.suppressed && f.confidence >= 0.5 && severityAtLeast(f.severity, "medium") && !known.has(`${f.ruleId}:${f.location?.startLine}`)) asking.push({ f, label: piece.label });
+    }
+    for (const f of found) {
       const serious = severityAtLeast(f.severity, "high");
       if (serious && !f.suppressed && f.confidence >= 0.5) blocking.push({ f, label: piece.label });
       else if (severityAtLeast(f.severity, "medium") || serious) asking.push({ f, label: piece.label });

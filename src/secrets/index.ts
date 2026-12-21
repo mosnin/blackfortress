@@ -8,11 +8,12 @@ import type { Finding, ScanContext, Scanner, ScannerOutput } from "../model.js";
 import { scanSecrets } from "./scan.js";
 
 export { scanSecrets, redactSecretsInText, SECRETS_SOURCE, GENERIC_MAX_LINE } from "./scan.js";
-export { SECRET_RULES, PLACEHOLDER_MARKERS, looksLikePlaceholder, genericValueLooksSecret, vendorValueLooksReal, KNOWN_EXAMPLE_VALUES, type SecretRule, type RuleContext } from "./rules.js";
+export { SECRET_RULES, PLACEHOLDER_MARKERS, looksLikePlaceholder, genericValueLooksSecret, vendorValueLooksReal, KNOWN_EXAMPLE_VALUES, looksLikeReference, type Assessment, type SecretRule, type RuleContext } from "./rules.js";
 export { redact, redactSpans, REDACTION_MARK, type Span } from "./redact.js";
+export { analyzeShape, isHumanWritten, isSyntheticBody, pemKeyBody } from "./shape.js";
 export { shannonEntropy } from "./entropy.js";
 
-export const SECRETS_VERSION = "0.1.0";
+export const SECRETS_VERSION = "0.2.0";
 
 export const secretsScanner: Scanner = {
   id: "secrets",

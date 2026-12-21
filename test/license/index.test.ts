@@ -101,3 +101,15 @@ test("copyleft and permissive helpers", () => {
   assert.equal(projectIsPermissive("MIT OR Apache-2.0"), true);
   assert.equal(projectIsPermissive("GPL-3.0-only"), false);
 });
+
+test("every version of a package with a refused license is kept, lowest first", () => {
+  const pkgs: PackageRef[] = ["10.0.0", "9.0.0", "9.0.0"].map((version) => ({ ecosystem: "npm", name: "copyleft", version, manifest: "package-lock.json", license: version === "9.0.0" ? "GPL-3.0-only" : "AGPL-3.0-only" }));
+  const r = licenseScan("/nonexistent", pkgs, policy({ deny: ["AGPL-3.0-only", "GPL-3.0-only"] }), { projectLicense: "MIT" });
+  assert.equal(r.findings.length, 1);
+  const f = r.findings[0]!;
+  assert.equal(f.package!.version, "9.0.0");
+  assert.deepEqual(f.package!.affected!.map((v) => v.version), ["9.0.0", "10.0.0"]);
+  assert.match(f.title, /copyleft@10\.0\.0 \(AGPL-3\.0-only\); copyleft@9\.0\.0 \(GPL-3\.0-only\)/);
+  assert.match(f.description, /copyleft@9\.0\.0 is licensed GPL-3\.0-only/);
+  assert.ok(r.packages!.every((p) => p.affected === undefined), "the inventory is not annotated");
+});

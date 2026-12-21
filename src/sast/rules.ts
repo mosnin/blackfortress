@@ -6,9 +6,47 @@
 // look for the risky call combined with evidence of dynamic input on the
 // same statement, not for the call alone.
 
-import { LIT, PASSWORD_CONTEXT, SECRET_CONTEXT, SQL_KEYWORDS, literalCall, literalFirstArg, type CodeRule } from "./rule.js";
+import { LIT, PASSWORD_CONTEXT, SECRET_CONTEXT, SQL_KEYWORDS, literalCall, literalFirstArg, type Adjustment, type CodeRule, type MatchContext } from "./rule.js";
+import { isExamplePath, isTestPath } from "../rules/paths.js";
+import { adjustSqlFinding } from "./sql.js";
 
 const SUPERGLOBAL = String.raw`\$_(?:GET|POST|REQUEST|COOKIE|SERVER|FILES)\b`;
+
+/** SHA-1 is part of the Pwned Passwords range protocol. Only the address of that API counts, not a mention of the service. */
+const BREACH_CHECK = /pwnedpasswords\.com\/range/i;
+
+/**
+ * Weak-hash and weak-random rules infer a security use from nearby words.
+ * That inference is weak in test code, and wrong for a breach lookup.
+ */
+function adjustProximityMatch(m: MatchContext): Adjustment | null {
+  if (/^[^)]{0,40}sha-?1/i.test(m.tail) && BREACH_CHECK.test(m.around)) return { severity: "low", confidence: 0.3, note: "Rated low because the code around it uses the Pwned Passwords API, whose protocol requires SHA-1. Check that the hash is not stored." };
+  return adjustInTests(m);
+}
+
+function adjustInTests(m: MatchContext): Adjustment | null {
+  if (!isTestPath(m.path) && !isExamplePath(m.path)) return null;
+  return { severity: "low", note: "Rated low because the security use is inferred from nearby words and this is test or example code." };
+}
+
+/** `pickle.loads(pickle.dumps(x))`: the bytes were made on the spot, so nothing untrusted is loaded. */
+function isSerializerRoundTrip(m: MatchContext): boolean {
+  const head = /^(\w+)\.loads\s*\(\s*\1\.dumps\s*\(/.exec(m.tail);
+  if (!head) return false;
+  let depth = 1;
+  let quote = "";
+  for (let i = head[0].length; i < m.tail.length; i++) {
+    const c = m.tail[i]!;
+    if (quote !== "") {
+      if (c === "\\") i++;
+      else if (c === quote) quote = "";
+    } else if (c === '"' || c === "'") quote = c;
+    else if (c === "(") depth++;
+    // dumps(...) must be the whole first argument of loads.
+    else if (c === ")" && --depth === 0) return /^\s*[,)]/.test(m.tail.slice(i + 1));
+  }
+  return false;
+}
 
 const JS_RULES: CodeRule[] = [
   {
@@ -44,6 +82,7 @@ const JS_RULES: CodeRule[] = [
     confidence: 0.8,
     cwe: ["CWE-89"],
     languages: ["js"],
+    adjust: adjustSqlFinding,
     trigger: /\.(?:query|execute|raw|whereRaw|\$queryRawUnsafe|\$executeRawUnsafe)\s*\(/g,
     continuation: 1,
     requires: [new RegExp(String.raw`^\.[\w$]+\s*\(\s*(?:\x60[^\x60]*${SQL_KEYWORDS}[^\x60]*\$\{|(["'])(?:(?!\1).)*${SQL_KEYWORDS}(?:(?!\1).)*\1\s*\+)`, "i")],
@@ -86,6 +125,7 @@ const JS_RULES: CodeRule[] = [
     confidence: 0.7,
     cwe: ["CWE-338"],
     languages: ["js"],
+    adjust: adjustInTests,
     trigger: /\bMath\.random\s*\(/g,
     lineRequires: SECRET_CONTEXT,
   },
@@ -98,6 +138,7 @@ const JS_RULES: CodeRule[] = [
     confidence: 0.7,
     cwe: ["CWE-327", "CWE-916"],
     languages: ["js"],
+    adjust: adjustProximityMatch,
     trigger: /\bcreateHash\s*\(\s*['"](?:md5|md4|sha1|sha-1)['"]/gi,
     near: { pattern: PASSWORD_CONTEXT, before: 3, after: 3 },
   },
@@ -222,6 +263,8 @@ const PY_RULES: CodeRule[] = [
     confidence: 0.7,
     cwe: ["CWE-502"],
     languages: ["python"],
+    continuation: 2,
+    excludeWhen: isSerializerRoundTrip,
     trigger: /\b(?:pickle|cPickle|_pickle|marshal|dill|jsonpickle)\.(?:loads?|Unpickler|decode)\s*\(|\bshelve\.open\s*\(/g,
   },
   {
@@ -257,6 +300,7 @@ const PY_RULES: CodeRule[] = [
     confidence: 0.7,
     cwe: ["CWE-327", "CWE-916"],
     languages: ["python"],
+    adjust: adjustProximityMatch,
     trigger: /\bhashlib\.(?:md5|sha1)\s*\(|\bhashlib\.new\s*\(\s*['"](?:md5|sha1)['"]/gi,
     near: { pattern: PASSWORD_CONTEXT, before: 3, after: 3 },
   },
@@ -269,6 +313,7 @@ const PY_RULES: CodeRule[] = [
     confidence: 0.8,
     cwe: ["CWE-89"],
     languages: ["python"],
+    adjust: adjustSqlFinding,
     trigger: /\.(?:execute|executemany|executescript|raw|extra)\s*\(/g,
     continuation: 1,
     requires: [new RegExp(String.raw`^\.\w+\s*\(\s*(?:[fF][rR]?(["'])(?:(?!\1).)*${SQL_KEYWORDS}(?:(?!\1).)*\{|(["'])(?:(?!\2).)*${SQL_KEYWORDS}(?:(?!\2).)*\2\s*(?:%|\+|\.format\s*\())`, "i")],
@@ -307,6 +352,7 @@ const PY_RULES: CodeRule[] = [
     confidence: 0.7,
     cwe: ["CWE-338"],
     languages: ["python"],
+    adjust: adjustInTests,
     trigger: /(?<![\w.])random\.(?:random|randint|randrange|choice|choices|getrandbits|sample|uniform)\s*\(/g,
     lineRequires: SECRET_CONTEXT,
   },
@@ -358,6 +404,7 @@ const GO_RULES: CodeRule[] = [
     confidence: 0.7,
     cwe: ["CWE-327", "CWE-916"],
     languages: ["go"],
+    adjust: adjustProximityMatch,
     trigger: /\b(?:md5|sha1)\.(?:New|Sum)\s*\(/g,
     near: { pattern: PASSWORD_CONTEXT, before: 3, after: 3 },
   },
@@ -370,6 +417,7 @@ const GO_RULES: CodeRule[] = [
     confidence: 0.7,
     cwe: ["CWE-338"],
     languages: ["go"],
+    adjust: adjustInTests,
     trigger: /\brand\.(?:Int\w*|Uint\w*|Read|Float\w*|Perm|N)\s*\(/g,
     lineRequires: SECRET_CONTEXT,
     fileRequires: /"math\/rand(?:\/v2)?"/,

@@ -4,7 +4,7 @@
 // Public types of the meta-harness: fix plans, fix verification, routine
 // runs, agent installation and the pre-write hook.
 
-import type { Ecosystem, Location, ScanOptions, ScanResult, Severity } from "../model.js";
+import type { AffectedVersion, Ecosystem, Location, ScanOptions, ScanResult, Severity } from "../model.js";
 import type { IgnoreRule, Policy } from "../policy.js";
 import type { ScanHooks } from "../scan.js";
 
@@ -20,8 +20,8 @@ export interface FixPlan {
   /** Fingerprints this plan resolves. `bf verify --target` takes these. */
   fingerprints: string[];
   ruleIds: string[];
-  /** Upgrade plans only. */
-  package?: { ecosystem: Ecosystem; name: string; manifest: string; currentVersions: string[]; targetVersion?: string; direct?: boolean };
+  /** Upgrade plans only. `versions` gives every installed version its own target; `targetVersion` is the highest of them. */
+  package?: { ecosystem: Ecosystem; name: string; manifest: string; currentVersions: string[]; targetVersion?: string; direct?: boolean; versions?: AffectedVersion[] };
   /** Where the problem is (no snippets: secrets never leave the scan). */
   locations: Location[];
   /** Ordered instructions for an agent or a person. */
@@ -59,6 +59,10 @@ export interface VerifyOptions {
   commandTimeoutMs?: number;
   /** Git ref to compare against for deleted protected files. Default HEAD. */
   baseRef?: string;
+  /** Where .blackfortress/evidence is written. Default root. `bf fix` verifies a temporary work tree and keeps the evidence in the repository. */
+  evidenceRoot?: string;
+  /** Runs once the security checks pass, right before the verify commands. A returned text rejects the fix. */
+  beforeCommands?: () => Promise<string | null>;
   scanOptions?: Partial<ScanOptions>;
   scanHooks?: ScanHooks;
   now?: () => Date;
@@ -118,6 +122,14 @@ export interface RoutineFindingRef {
   package?: string;
 }
 
+/** A finding present in both runs whose affected installed versions changed. */
+export interface RoutineVersionChange extends RoutineFindingRef {
+  /** Affected versions that are gone since the previous run. */
+  resolved: string[];
+  /** Affected versions the previous run did not have. */
+  introduced: string[];
+}
+
 export interface RoutineReport {
   startedAt: string;
   finishedAt: string;
@@ -135,6 +147,7 @@ export interface RoutineReport {
   unconfirmed: RoutineFindingRef[];
   /** New dependency findings on packages whose version did not change: newly published advisories. */
   newAdvisories: RoutineFindingRef[];
+  versionChanges: RoutineVersionChange[];
   unchanged: number;
   scan: ScanResult;
   notes: string[];

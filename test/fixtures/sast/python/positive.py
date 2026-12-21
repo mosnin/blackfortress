@@ -24,6 +24,10 @@ def handler(cursor, user_input, host):
     value = eval(request.args["expr"])  # expect: BF-CODE-PY-EVAL
     exec(user_input)  # expect: BF-CODE-PY-EVAL
     obj = pickle.loads(request.data)  # expect: BF-CODE-PY-UNSAFE-DESERIALIZATION
+    mixed = pickle.loads(pickle.dumps(obj)), pickle.loads(request.data)  # expect: BF-CODE-PY-UNSAFE-DESERIALIZATION
+    glued = pickle.loads(pickle.dumps(obj) + request.data)  # expect: BF-CODE-PY-UNSAFE-DESERIALIZATION
+    other = pickle.loads(marshal.dumps(obj))  # expect: BF-CODE-PY-UNSAFE-DESERIALIZATION
+    second = eval("1 + 1"), eval(user_input)  # expect: BF-CODE-PY-EVAL
     cfg = yaml.load(request.data)  # expect: BF-CODE-PY-YAML-LOAD
     requests.get("https://internal.invalid", verify=False)  # expect: BF-CODE-PY-TLS-VERIFY
     cursor.execute(f"SELECT * FROM users WHERE name = '{user_input}'")  # expect: BF-CODE-PY-SQL-INJECTION

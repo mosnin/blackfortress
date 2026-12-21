@@ -4,6 +4,8 @@
 // Adapter for osv-scanner (https://google.github.io/osv-scanner/). Parses the
 // documented JSON output: results[].source, results[].packages[].package,
 // .vulnerabilities (OSV records) and .groups (aliases with max_severity).
+// It emits one finding per installed version; findings for several versions of
+// one package share a fingerprint and the orchestrator merges them.
 
 import type { Ecosystem, Finding, FixSuggestion, PackageRef, Scanner, ScannerOutput, Severity } from "../model.js";
 import { fingerprint } from "../fingerprint.js";
@@ -144,12 +146,12 @@ export function parseOsvScannerJson(text: string, root: string): OsvParseResult 
         refs.delete(id);
         const summary = str(vuln.summary)?.trim();
         const details = str(vuln.details)?.trim();
-        const pkgRef: PackageRef | undefined = eco ? { ecosystem: eco, name, version, manifest } : undefined;
+        const pkgRef: PackageRef | undefined = eco ? { ecosystem: eco, name, version, manifest, affected: [fixed ? { version, targetVersion: target ?? fixed } : { version }] } : undefined;
         const f: Finding = {
           fingerprint: fingerprint({ kind: "dependency", ruleId: id, path: manifest, packageKey: `${eco ?? ecoRaw}/${name}` }),
           kind: "dependency",
           ruleId: id,
-          title: summary ? `${name}: ${summary}` : `${name}@${version} is affected by ${id}`,
+          title: summary ? `${name}@${version}: ${summary}` : `${name}@${version} is affected by ${id}`,
           description: details || summary || `${name}@${version} (${ecoRaw}) is affected by ${id}.`,
           severity,
           confidence: 0.9,

@@ -10,9 +10,9 @@
 import { existsSync, readdirSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { compareScans, markStatus } from "../baseline.js";
-import { SCHEMA_VERSION, type Finding, type PackageRef, type ScanResult } from "../model.js";
+import { affectedVersions, SCHEMA_VERSION, type Finding, type PackageRef, type ScanResult } from "../model.js";
 import { runScan } from "../scan.js";
-import type { RoutineFindingRef, RoutineOptions, RoutineReport } from "./types.js";
+import type { RoutineFindingRef, RoutineOptions, RoutineReport, RoutineVersionChange } from "./types.js";
 import { canonicalJsonLine, documentHashValid, errorMessage, findingRef, gitHead, kindFullyCovered, mdCell, readJson, sealDocument, writeFileAtomic } from "./util.js";
 
 export const ROUTINE_SCHEMA = "blackfortress.routine.v1" as const;
@@ -26,9 +26,11 @@ export interface HistoryEntry {
   finishedAt: string;
   git: { head: string | null };
   previous: string | null;
-  diff: { added: RoutineFindingRef[]; fixed: RoutineFindingRef[]; regressed: RoutineFindingRef[]; unconfirmed: RoutineFindingRef[]; newAdvisories: RoutineFindingRef[]; unchanged: number };
+  diff: { added: RoutineFindingRef[]; fixed: RoutineFindingRef[]; regressed: RoutineFindingRef[]; unconfirmed: RoutineFindingRef[]; newAdvisories: RoutineFindingRef[]; versionChanges: RoutineVersionChange[]; unchanged: number };
   /** Fingerprints recorded as fixed and not seen since; a reappearance is a regression. */
   fixedHistory: string[];
+  /** Findings of earlier runs that are gone but unconfirmed: still open until a run that covers them says otherwise. */
+  carried?: Finding[];
   scan: ScanResult;
   sha256: string;
 }
@@ -74,15 +76,22 @@ export function loadPreviousEntry(dir: string, notes: string[]): { name: string;
   return null;
 }
 
-function pkgKey(p: PackageRef): string {
-  return `${p.manifest}\u0000${p.ecosystem}\u0000${p.name}\u0000${p.version}`;
+function pkgKeys(p: PackageRef): string[] {
+  return affectedVersions(p).map((v) => `${p.manifest}\u0000${p.ecosystem}\u0000${p.name}\u0000${v.version}`);
 }
 
-/** Dependency findings in `added` whose package and version were already present before: the advisory is new, the code is not. */
+/** Dependency findings in `added` whose package was already present before in every affected version: the advisory is new, the code is not. */
 export function newlyPublishedAdvisories(added: readonly Finding[], previous: ScanResult): Finding[] {
-  const before = new Set(previous.packages.map(pkgKey));
-  for (const f of previous.findings) if (f.package) before.add(pkgKey(f.package));
-  return added.filter((f) => f.kind === "dependency" && f.package !== undefined && before.has(pkgKey(f.package)));
+  const before = new Set(previous.packages.flatMap(pkgKeys));
+  for (const f of previous.findings) if (f.package) for (const k of pkgKeys(f.package)) before.add(k);
+  return added.filter((f) => f.kind === "dependency" && f.package !== undefined && pkgKeys(f.package).every((k) => before.has(k)));
+}
+
+/** The previous scan together with the findings it could not confirm as gone. */
+function withCarried(e: HistoryEntry): ScanResult {
+  const seen = new Set(e.scan.findings.map((f) => f.fingerprint));
+  const open = (e.carried ?? []).filter((f) => !seen.has(f.fingerprint));
+  return open.length === 0 ? e.scan : { ...e.scan, findings: [...e.scan.findings, ...open] };
 }
 
 export async function runRoutine(opts: RoutineOptions): Promise<RoutineReport> {
@@ -98,7 +107,8 @@ export async function runRoutine(opts: RoutineOptions): Promise<RoutineReport> {
   const dir = join(root, HISTORY_DIR);
   const prev = loadPreviousEntry(dir, notes);
   const history = new Set(prev?.entry.fixedHistory ?? []);
-  const scan = markStatus(raw, prev?.entry.scan ?? null, history);
+  const before = prev ? withCarried(prev.entry) : null;
+  const scan = markStatus(raw, before, history);
 
   let added: Finding[] = scan.findings;
   let fixed: Finding[] = [];
@@ -106,14 +116,19 @@ export async function runRoutine(opts: RoutineOptions): Promise<RoutineReport> {
   let regressed: Finding[] = [];
   let unchanged = 0;
   let advisories: Finding[] = [];
-  if (prev) {
-    const diff = compareScans(prev.entry.scan, scan, history);
+  let versionChanges: RoutineVersionChange[] = [];
+  if (before) {
+    const diff = compareScans(before, scan, history);
     added = diff.added;
     regressed = diff.regressed;
     unchanged = diff.unchanged.length;
     fixed = diff.fixed.filter((f) => kindFullyCovered(f.kind, scan.coverage));
     unconfirmed = diff.fixed.filter((f) => !kindFullyCovered(f.kind, scan.coverage));
-    advisories = newlyPublishedAdvisories(added, prev.entry.scan);
+    versionChanges = diff.versionChanges.map((c) => {
+      const f = scan.findings.find((x) => x.fingerprint === c.fingerprint)!;
+      return { ...findingRef(f), resolved: c.resolved, introduced: c.introduced };
+    });
+    advisories = newlyPublishedAdvisories(added, before);
   } else {
     notes.push("no previous history entry: every finding is reported as added");
   }
@@ -128,8 +143,9 @@ export async function runRoutine(opts: RoutineOptions): Promise<RoutineReport> {
     finishedAt,
     git: { head },
     previous: prev?.name ?? null,
-    diff: { added: refs(added), fixed: refs(fixed), regressed: refs(regressed), unconfirmed: refs(unconfirmed), newAdvisories: refs(advisories), unchanged },
+    diff: { added: refs(added), fixed: refs(fixed), regressed: refs(regressed), unconfirmed: refs(unconfirmed), newAdvisories: refs(advisories), versionChanges, unchanged },
     fixedHistory,
+    ...(unconfirmed.length > 0 ? { carried: unconfirmed } : {}),
     scan,
     sha256: "",
   });
@@ -152,6 +168,7 @@ export async function runRoutine(opts: RoutineOptions): Promise<RoutineReport> {
     regressed: entry.diff.regressed,
     unconfirmed: entry.diff.unconfirmed,
     newAdvisories: entry.diff.newAdvisories,
+    versionChanges: entry.diff.versionChanges,
     unchanged,
     scan,
     notes,
@@ -187,6 +204,11 @@ export function routineMarkdown(r: RoutineReport, entryName: string): string {
   section(lines, "Regressed", r.regressed);
   section(lines, "New", r.added);
   section(lines, "Newly published advisories on unchanged packages", r.newAdvisories);
+  if (r.versionChanges.length > 0) {
+    lines.push(`## Known findings, other installed versions (${r.versionChanges.length})`, "", "| Severity | Rule | Now affected | New since last run | Gone since last run |", "|---|---|---|---|---|");
+    for (const c of r.versionChanges) lines.push(`| ${c.severity} | ${mdCell(c.ruleId)} | ${mdCell(c.package ?? "")} | ${mdCell(c.introduced.join(", ") || "none")} | ${mdCell(c.resolved.join(", ") || "none")} |`);
+    lines.push("");
+  }
   section(lines, "Fixed", r.fixed);
   section(lines, "Gone but unconfirmed (owning scanner did not run fully)", r.unconfirmed);
   if (r.notes.length > 0) {

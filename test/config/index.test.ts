@@ -79,3 +79,9 @@ test("unreadable file makes coverage partial and is logged", async () => {
   assert.equal(out.coverage.status, "partial");
   assert.equal(log.length, 1);
 });
+
+test("the same problem on several lines is one finding that names every line", () => {
+  const found = checkConfigFile("Dockerfile", "FROM node:latest AS a\nUSER app\nFROM node:latest AS a\nUSER app\n").filter((f) => f.location?.startLine === 1);
+  assert.equal(found.length, 1);
+  assert.deepEqual(found[0]!.otherLocations, [{ path: "Dockerfile", startLine: 3 }]);
+});

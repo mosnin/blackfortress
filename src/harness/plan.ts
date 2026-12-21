@@ -7,10 +7,10 @@
 // nothing here changes a file.
 
 import { sha256 } from "../hash.js";
-import { SEVERITY_ORDER, type Finding, type Location, type ScanResult, type Severity } from "../model.js";
+import { affectedVersions, SEVERITY_ORDER, type AffectedVersion, type Finding, type Location, type ScanResult, type Severity } from "../model.js";
 import { POLICY_FILE } from "../policy.js";
 import { compareVersions } from "../sca/version.js";
-import { managerFor, upgradeCommands } from "../sca/fix.js";
+import { combinedFix, managerFor, upgradeCommands } from "../sca/fix.js";
 import type { FixPlan } from "./types.js";
 import { exists, findingPath, posixDirname, posixJoin } from "./util.js";
 
@@ -97,14 +97,14 @@ function upgradePlan(group: Finding[], root: string): FixPlan {
   const pkg = first.package!;
   const fps = [...new Set(group.map((f) => f.fingerprint))].sort();
   const ruleIds = [...new Set(group.map((f) => f.ruleId))].sort();
-  const currentVersions = [...new Set(group.map((f) => f.package!.version))].sort((a, b) => safeCompare(pkg.ecosystem, a, b));
-  const missing = group.filter((f) => !f.fix?.targetVersion);
-  let target: string | undefined;
-  for (const f of group) {
-    const t = f.fix?.targetVersion;
-    if (t && (target === undefined || safeCompare(pkg.ecosystem, t, target) > 0)) target = t;
-  }
-  const direct = group.some((f) => f.package?.direct === true) ? true : group.every((f) => f.package?.direct === false) ? false : undefined;
+  const { versions, missing, near } = combineVersions(group);
+  const currentVersions = versions.map((v) => v.version);
+  const targets = [...new Set(versions.flatMap((v) => (v.targetVersion === undefined ? [] : [v.targetVersion])))].sort((a, b) => safeCompare(pkg.ecosystem, a, b));
+  const target = targets.at(-1);
+  // One target for every copy reads as before; several are always spelled out.
+  const several = targets.length > 1 || (target !== undefined && versions.some((v) => v.targetVersion === undefined));
+  const moves = versions.filter((v) => v.targetVersion !== undefined).map((v) => `${v.version} to ${v.targetVersion}`).join(", ");
+  const direct = versions.some((v) => v.direct === true) ? true : versions.every((v) => v.direct === false) ? false : undefined;
   const dir = posixDirname(pkg.manifest);
   const lockName = pkg.manifest.slice(pkg.manifest.lastIndexOf("/") + 1);
   const files = new Set<string>([pkg.manifest]);
@@ -115,18 +115,25 @@ function upgradePlan(group: Finding[], root: string): FixPlan {
   const notes: string[] = [];
   let commands: string[] = [];
   if (target !== undefined) {
-    const ref = { ...pkg, version: currentVersions[currentVersions.length - 1] ?? pkg.version };
-    if (direct !== undefined) ref.direct = direct;
-    else delete ref.direct;
-    commands = managerFor(pkg.manifest) ? upgradeCommands(ref, target) : [];
-    if (commands.length === 0) notes.push(`No package manager command is known for ${lockName}; edit the manifest to require ${target} and regenerate the lockfile.`);
-    if (direct === false) notes.push(`${pkg.name} is a transitive dependency. If the update command does not reach ${target}, add an override or resolution for it, or upgrade the direct dependency that pulls it in${first.package?.path ? ` (${first.package.path.join(" > ")})` : ""}.`);
+    // The lockfile text is not at hand here; the scan's commands tell yarn berry from classic.
+    const manager = group.some((f) => f.fix?.commands?.some((c) => c.startsWith("yarn up "))) ? "yarn-berry" : managerFor(pkg.manifest);
+    if (manager && versions.length > 1) commands = combinedFix({ ...pkg, affected: versions }, manager).commands ?? [];
+    else if (manager) {
+      const ref = { ...pkg, version: versions[0]!.version };
+      if (direct !== undefined) ref.direct = direct;
+      else delete ref.direct;
+      commands = upgradeCommands(ref, target, manager);
+    }
+    if (commands.length === 0 && several) notes.push("No single command moves every installed copy to its own target. Pin each release line separately, for example with one override per version, or run bf fix (npm and pnpm).");
+    else if (commands.length === 0) notes.push(`No package manager command is known for ${lockName}; edit the manifest to require ${target} and regenerate the lockfile.`);
+    if (near.length > 0) notes.push(`A smaller step clears part of this: ${near.join("; ")}.`);
+    if (direct === false) notes.push(`${pkg.name} is a transitive dependency. If the update command does not reach ${several ? "a target" : target}, add an override or resolution for it, or upgrade the direct dependency that pulls it in${first.package?.path ? ` (${first.package.path.join(" > ")})` : ""}.`);
   }
   if (missing.length > 0) notes.push(`No fixed version is published for: ${[...new Set(missing.map((f) => f.ruleId))].join(", ")}. Consider replacing the package, or accept the risk with a reason and an expiry (a person must decide).`);
   const steps: string[] = [];
   if (target !== undefined) {
-    steps.push(`Upgrade ${pkg.name} from ${currentVersions.join(", ")} to ${target} in ${pkg.manifest}${dir !== "." ? ` (run commands in ${dir})` : ""}.`);
-    steps.push("Run the commands below on a branch; do not edit the lockfile by hand.");
+    steps.push(`Upgrade ${pkg.name} from ${several ? moves : `${currentVersions.join(", ")} to ${target}`} in ${pkg.manifest}${dir !== "." ? ` (run commands in ${dir})` : ""}.`);
+    steps.push(commands.length > 0 ? "Run the commands below on a branch; do not edit the lockfile by hand." : "Work on a branch and let the package manager regenerate the lockfile; do not edit it by hand.");
     steps.push(`Check the diff touches only: ${[...files].sort().join(", ")}.`);
     steps.push("Read the changelog between the current and target versions for breaking changes, then run the project's tests.");
   } else {
@@ -135,11 +142,11 @@ function upgradePlan(group: Finding[], root: string): FixPlan {
   return {
     id: planId(fps),
     kind: "upgrade",
-    title: target !== undefined ? `Upgrade ${pkg.name} to ${target} (${pkg.manifest})` : `No fixed version for ${pkg.name} (${pkg.manifest})`,
+    title: target !== undefined ? `Upgrade ${pkg.name} ${several ? moves : `to ${target}`} (${pkg.manifest})` : `No fixed version for ${pkg.name} (${pkg.manifest})`,
     severity: maxSeverity(group),
     fingerprints: fps,
     ruleIds,
-    package: { ecosystem: pkg.ecosystem, name: pkg.name, manifest: pkg.manifest, currentVersions, ...(target !== undefined ? { targetVersion: target } : {}), ...(direct !== undefined ? { direct } : {}) },
+    package: { ecosystem: pkg.ecosystem, name: pkg.name, manifest: pkg.manifest, currentVersions, ...(target !== undefined ? { targetVersion: target } : {}), ...(direct !== undefined ? { direct } : {}), versions },
     locations: [{ path: pkg.manifest }],
     steps,
     commands,
@@ -150,6 +157,47 @@ function upgradePlan(group: Finding[], root: string): FixPlan {
     requiresHuman: target === undefined || missing.length > 0,
     notes,
   };
+}
+
+/**
+ * Every installed version the group covers, each with the target that clears
+ * all of the group's advisories on it. `missing` are the findings with no fix
+ * for at least one of their versions. `near` names what a smaller upgrade
+ * would clear when only some advisories ask for the highest target.
+ */
+function combineVersions(group: readonly Finding[]): { versions: AffectedVersion[]; missing: Finding[]; near: string[] } {
+  const eco = group[0]!.package!.ecosystem;
+  const byVersion = new Map<string, AffectedVersion>();
+  const wanted = new Map<string, Map<string, string[]>>();
+  const missing: Finding[] = [];
+  for (const f of group) {
+    const pkg = f.package!;
+    let gap = false;
+    for (const a of affectedVersions(pkg)) {
+      // Results that predate per-version targets carry the target on the finding.
+      const target = a.targetVersion ?? (pkg.affected === undefined ? f.fix?.targetVersion : undefined);
+      const v = byVersion.get(a.version) ?? { version: a.version };
+      byVersion.set(a.version, v);
+      if (v.path === undefined && a.path !== undefined) v.path = a.path;
+      if (a.direct === true || v.direct === undefined) {
+        if (a.direct !== undefined) v.direct = a.direct;
+      }
+      if (target === undefined) gap = true;
+      else {
+        if (v.targetVersion === undefined || safeCompare(eco, target, v.targetVersion) > 0) v.targetVersion = target;
+        const w = wanted.get(a.version) ?? new Map<string, string[]>();
+        w.set(target, [...(w.get(target) ?? []), f.ruleId]);
+        wanted.set(a.version, w);
+      }
+    }
+    if (gap) missing.push(f);
+  }
+  const near: string[] = [];
+  for (const [version, w] of wanted) {
+    const steps = [...w].sort(([a], [b]) => safeCompare(eco, a, b)).slice(0, -1);
+    for (const [target, ids] of steps) near.push(`${version} to ${target} fixes ${ids.sort().join(", ")}`);
+  }
+  return { versions: [...byVersion.values()].sort((a, b) => safeCompare(eco, a.version, b.version)), missing, near };
 }
 
 function safeCompare(ecosystem: string, a: string, b: string): number {

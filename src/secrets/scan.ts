@@ -10,20 +10,21 @@ import { fingerprint } from "../fingerprint.js";
 import { isLockfile, isMinifiedName, pathConfidenceFactor, roundConfidence } from "../rules/paths.js";
 import { inlineSuppression } from "../rules/suppress.js";
 import { redactSpans, type Span } from "./redact.js";
-import { SECRET_RULES, vendorValueLooksReal, type RuleContext, type SecretRule } from "./rules.js";
+import { SECRET_RULES, assessVendorValue, vendorValueLooksReal, type Assessment, type RuleContext, type SecretRule } from "./rules.js";
+import { pemKeyBody } from "./shape.js";
 
 export const SECRETS_SOURCE = "bf-secrets";
 /** Generic rules skip lines longer than this (minified or generated content). */
 export const GENERIC_MAX_LINE = 500;
 const SNIPPET_MAX = 200;
 const PEM_MAX_LINES = 200;
-const PEM_MIN_BODY = 64;
 
 interface Hit {
   rule: SecretRule;
   value: string;
   span: Span;
   endLine: number;
+  assessment: Assessment;
 }
 
 /** Scans one file's text for secrets. */
@@ -95,14 +96,17 @@ function extract(
   if (value === undefined || !range) return null;
   const span = { start: range[0], end: range[1] };
   if (overlaps(span)) return null;
-  if (!valueAccepted(rule, value, { path, line: lines[i]!, match: m[0], quoted })) return null;
-  if (!rule.pem) return { rule, value, span, endLine: i };
+  const ctx: RuleContext = { path, line: lines[i]!, match: m[0], quoted, after: lines[i]!.slice(span.end) };
+  if (!valueAccepted(rule, value, ctx)) return null;
+  const assessment = rule.assess ? rule.assess(value, ctx) : rule.generic || rule.pem ? {} : assessVendorValue(value);
+  if (assessment === null) return null;
+  if (!rule.pem) return { rule, value, span, endLine: i, assessment };
   const block = readPemBlock(lines, i, m.index);
   if (!block) return null;
   const pemSpan = { start: m.index, end: block.endLine === i ? block.endCol : lines[i]!.length };
   if (overlaps(pemSpan)) return null;
   for (let k = i + 1; k <= block.endLine; k++) consumed.add(k);
-  return { rule, value: block.body, span: pemSpan, endLine: block.endLine };
+  return { rule, value: block.body, span: pemSpan, endLine: block.endLine, assessment };
 }
 
 /** The rule's own check, or for vendor-format rules without one, the placeholder and entropy gate. */
@@ -117,34 +121,27 @@ function readPemBlock(lines: readonly string[], start: number, col: number): { b
   const first = lines[start]!.slice(col);
   const sameLineEnd = first.indexOf("-----END");
   if (sameLineEnd !== -1) {
-    const body = pemBody(first.slice(first.indexOf("-----", 11) + 5, sameLineEnd));
-    if (body.length < PEM_MIN_BODY) return null;
+    const body = pemKeyBody(first.slice(first.indexOf("-----", 11) + 5, sameLineEnd));
+    if (body === null) return null;
     const close = first.indexOf("-----", sameLineEnd + 8);
     return { body, endLine: start, endCol: col + (close === -1 ? first.length : close + 5) };
   }
-  const parts: string[] = [];
+  const parts: string[] = [first.slice(first.indexOf("-----", 11) + 5)];
   for (let k = start + 1; k < lines.length && k <= start + PEM_MAX_LINES; k++) {
     const l = lines[k]!;
     const end = l.indexOf("-----END");
     if (end !== -1) {
       parts.push(l.slice(0, end));
-      const body = pemBody(parts.join(""));
-      return body.length < PEM_MIN_BODY ? null : { body, endLine: k, endCol: l.length };
+      const body = pemKeyBody(parts.join("\n"));
+      return body === null ? null : { body, endLine: k, endCol: l.length };
     }
     parts.push(l);
   }
   return null;
 }
 
-function pemBody(raw: string): string {
-  return raw
-    .replace(/\\n/g, "")
-    .replace(/^[A-Za-z-]+:.*$/gm, "")
-    .replace(/[^A-Za-z0-9+/=]/g, "");
-}
-
 function confidenceFor(h: Hit, text: string, pathFactor: number): number {
-  let c = h.rule.confidence;
+  let c = h.assessment.confidence ?? h.rule.confidence;
   if (h.rule.contextBoost && h.rule.contextBoost.pattern.test(text)) c = Math.max(c, h.rule.contextBoost.confidence);
   if (/example|dummy|fake|sample/i.test(h.value)) c *= 0.5;
   return roundConfidence(c * pathFactor);
@@ -157,8 +154,8 @@ function toFinding(h: Hit, path: string, index: number, redactedLine: string, co
     kind: "secret",
     ruleId: h.rule.id,
     title: h.rule.title,
-    description: h.rule.description,
-    severity: h.rule.severity,
+    description: h.assessment.note ? `${h.rule.description} ${h.assessment.note}` : h.rule.description,
+    severity: h.assessment.severity ?? h.rule.severity,
     confidence,
     location: {
       path,

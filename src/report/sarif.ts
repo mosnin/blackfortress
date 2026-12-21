@@ -15,6 +15,8 @@ import {
   encodeRelativeUri,
   numericSeverity,
   oneLine,
+  packageLabel,
+  severalVersions,
   toRelativePosix,
   truncate,
 } from "./util.js";
@@ -46,6 +48,7 @@ export interface SarifResult {
       region?: { startLine: number; endLine?: number; startColumn?: number; snippet?: { text: string } };
     };
   }>;
+  relatedLocations?: Array<SarifResult["locations"][number] & { id: number }>;
   partialFingerprints: Record<string, string>;
   suppressions?: Array<{ kind: "external" | "inSource"; status: "accepted"; justification: string }>;
   properties: Record<string, unknown>;
@@ -130,7 +133,7 @@ function buildRule(f: Finding): SarifRule {
   return rule;
 }
 
-/** Merges a further finding of the same rule: keeps the highest severity and the union of tags. */
+/** Merges a further finding of the same rule: keeps the highest severity, the union of tags and every distinct fix. */
 function mergeRule(rule: SarifRule, f: Finding): void {
   const score = numericSeverity(f);
   if (score > Number(rule.properties["security-severity"])) {
@@ -138,6 +141,8 @@ function mergeRule(rule: SarifRule, f: Finding): void {
     rule.defaultConfiguration.level = sarifLevel(f.severity);
   }
   for (const t of ruleTags(f)) if (!rule.properties.tags.includes(t)) rule.properties.tags.push(t);
+  const help = helpText(f).split("\n").slice(1).join("\n");
+  if (help && !rule.help.text.includes(help)) rule.help.text = truncate(`${rule.help.text}\n${help}`, 4000);
 }
 
 function resultLocation(f: Finding, root: string): SarifResult["locations"][number] {
@@ -168,8 +173,11 @@ function positiveInt(n: number | undefined): number | undefined {
 
 function resultMessage(f: Finding): string {
   let text = oneLine(f.title) || f.ruleId;
-  if (f.package) text += ` (${f.package.name}@${f.package.version})`;
-  if (f.fix?.targetVersion) text += `. Upgrade to ${f.fix.targetVersion}`;
+  const label = packageLabel(f);
+  if (label) text += ` (${label})`;
+  // With several installed versions the summary names a target for each one.
+  if (severalVersions(f).length > 0 && f.fix) text += `. ${oneLine(f.fix.summary)}`;
+  else if (f.fix?.targetVersion) text += `. Upgrade to ${f.fix.targetVersion}`;
   else if (f.fix?.summary) text += `. ${oneLine(f.fix.summary)}`;
   return truncate(text, 2000);
 }
@@ -189,6 +197,7 @@ function resultProperties(f: Finding): Record<string, unknown> {
       manifest: toRelativePosix(f.package.manifest),
       ...(f.package.direct !== undefined ? { direct: f.package.direct } : {}),
       ...(f.package.path ? { path: f.package.path } : {}),
+      ...(f.package.affected ? { affected: f.package.affected } : {}),
     };
   }
   if (f.cvss) p.cvss = f.cvss;
@@ -222,6 +231,9 @@ export function toSarif(r: ScanResult): SarifLog {
       partialFingerprints: { [SARIF_FINGERPRINT_KEY]: f.fingerprint },
       properties: resultProperties(f),
     };
+    if (f.otherLocations?.length) {
+      res.relatedLocations = f.otherLocations.map((location, i) => ({ id: i + 1, ...resultLocation({ ...f, location }, r.inputs.root) }));
+    }
     if (f.suppressed) {
       res.suppressions = [
         {

@@ -24,6 +24,8 @@ def handler(cursor, user_input, host):
     # value = eval(user_input)  safe: BF-CODE-PY-EVAL
     obj = json.loads(user_input)  # safe: BF-CODE-PY-UNSAFE-DESERIALIZATION
     blob = pickle.dumps(obj)  # safe: BF-CODE-PY-UNSAFE-DESERIALIZATION
+    same = pickle.loads(pickle.dumps(obj)) == obj  # safe: BF-CODE-PY-UNSAFE-DESERIALIZATION
+    copy = pickle.loads(pickle.dumps(make(")", 2), protocol=4))  # safe: BF-CODE-PY-UNSAFE-DESERIALIZATION
     cfg = yaml.safe_load(user_input)  # safe: BF-CODE-PY-YAML-LOAD
     cfg2 = yaml.load(user_input, Loader=yaml.SafeLoader)  # safe: BF-CODE-PY-YAML-LOAD
     requests.get("https://internal.invalid", verify="/etc/ssl/ca.pem")  # safe: BF-CODE-PY-TLS-VERIFY

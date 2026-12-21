@@ -36,6 +36,22 @@ export type Ecosystem =
   | "Pub"
   | "Hex";
 
+/** One installed version of a package that a finding covers. */
+export interface AffectedVersion {
+  version: string;
+  /** Dependency path from a direct dependency, when known: "express > body-parser > qs". */
+  path?: string;
+  /** True when this version is declared directly by the project. Undefined when unknown. */
+  direct?: boolean;
+  /**
+   * The smallest published version that clears every known advisory on this
+   * installed version. When only another advisory pushes that off the release
+   * line, the smallest version on the line that clears this one and all others
+   * fixed there. Absent when this advisory has no fix.
+   */
+  targetVersion?: string;
+}
+
 export interface PackageRef {
   ecosystem: Ecosystem;
   name: string;
@@ -48,6 +64,22 @@ export interface PackageRef {
   license?: string;
   /** Dependency path from a direct dependency, when known: ["express", "body-parser", "qs"]. */
   path?: string[];
+  /**
+   * On findings only: every installed version of this package in this manifest
+   * that the finding covers, lowest first. `version` above is the first of
+   * them. Additive and optional: results written before it existed lack it,
+   * so read it through `affectedVersions`.
+   */
+  affected?: AffectedVersion[];
+}
+
+/** Every installed version a finding's package covers, including results that predate `affected`. */
+export function affectedVersions(p: PackageRef): AffectedVersion[] {
+  if (p.affected && p.affected.length > 0) return p.affected;
+  const one: AffectedVersion = { version: p.version };
+  if (p.path && p.path.length > 0) one.path = p.path.join(" > ");
+  if (p.direct !== undefined) one.direct = p.direct;
+  return [one];
 }
 
 export interface Location {
@@ -85,6 +117,11 @@ export interface Finding {
   /** 0-1, how sure the scanner is that this is a true positive. */
   confidence: number;
   location?: Location;
+  /**
+   * Further places in the scan where the same problem (same fingerprint)
+   * occurs, without snippets. The finding is only gone once all of them are.
+   */
+  otherLocations?: Location[];
   package?: PackageRef;
   /** Advisory ids, CVE aliases, CWE ids. */
   references?: string[];

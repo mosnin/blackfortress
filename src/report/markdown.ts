@@ -6,7 +6,7 @@
 // or HTML into a rendered pull request comment.
 
 import type { Finding, FindingKind, ScanResult, Severity } from "../model.js";
-import { compareFindings, findingPath, oneLine, toRelativePosix, truncate } from "./util.js";
+import { compareFindings, findingPath, oneLine, packageLabel, severalVersions, toRelativePosix, truncate } from "./util.js";
 
 export interface MarkdownOptions {
   /** Maximum active findings listed in detail. Default 50. */
@@ -15,6 +15,8 @@ export interface MarkdownOptions {
   title?: string;
 }
 
+/** Further locations listed per finding before the rest are only counted. */
+const MAX_PLACES = 20;
 const SEVERITIES: Severity[] = ["critical", "high", "medium", "low", "info"];
 const KIND_ORDER: FindingKind[] = ["dependency", "secret", "code", "config", "license", "policy"];
 const KIND_HEADING: Record<FindingKind, string> = {
@@ -81,10 +83,19 @@ function locationText(f: Finding, root: string): string {
 function findingBlock(f: Finding, root: string): string[] {
   const out: string[] = [];
   const loc = locationText(f, root);
-  const pkg = f.package ? ` in ${code(`${f.package.name}@${f.package.version}`)}` : "";
+  const label = packageLabel(f);
+  const pkg = label ? ` in ${code(label)}` : "";
   out.push(`- **${f.severity.toUpperCase()}** ${code(f.ruleId)} ${escapeMarkdown(truncate(f.title, 200))}${pkg}${loc ? ` at ${code(loc)}` : ""}`);
+  for (const v of severalVersions(f)) {
+    const how = [v.direct === true ? "direct" : v.direct === false ? "transitive" : "", v.path ? `via ${code(truncate(v.path, 200))}` : ""].filter(Boolean).join(", ");
+    out.push(`  - Installed ${code(v.version)}${how ? ` (${how})` : ""}: ${v.targetVersion ? `fixed in ${code(v.targetVersion)}` : "no fixed version published"}`);
+  }
+  if (f.otherLocations?.length) {
+    const places = f.otherLocations.map((l) => code(toRelativePosix(l.path, root) + (l.startLine ? `:${l.startLine}` : "")));
+    out.push(`  - Also at ${places.slice(0, MAX_PLACES).join(", ")}${places.length > MAX_PLACES ? ` and ${places.length - MAX_PLACES} more` : ""}`);
+  }
   if (f.fix) {
-    out.push(`  - Fix: ${escapeMarkdown(truncate(f.fix.summary, 300))}${f.fix.targetVersion ? ` (target ${code(f.fix.targetVersion)})` : ""}`);
+    out.push(`  - Fix: ${escapeMarkdown(truncate(f.fix.summary, 600))}${f.fix.targetVersion ? ` (target ${code(f.fix.targetVersion)})` : ""}`);
     const cmds = (f.fix.commands ?? []).map((c) => oneLine(c)).filter(Boolean);
     if (cmds.length) {
       out.push("", "    ```sh", ...cmds.map((c) => "    " + c.replace(/```/g, "'''")), "    ```", "");

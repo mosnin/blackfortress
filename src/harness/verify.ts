@@ -9,9 +9,9 @@
 
 import { existsSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { computeResultSha256 } from "../baseline.js";
+import { compareScans, computeResultSha256 } from "../baseline.js";
 import { discoverFiles } from "../discover.js";
-import { SCHEMA_VERSION, SEVERITY_ORDER, severityAtLeast, type Finding, type ScanResult, type Severity } from "../model.js";
+import { affectedVersions, SCHEMA_VERSION, SEVERITY_ORDER, severityAtLeast, type Finding, type ScanResult, type Severity } from "../model.js";
 import { globToRegExp, loadPolicy, POLICY_FILE } from "../policy.js";
 import { runScan } from "../scan.js";
 import { VERSION } from "../version.js";
@@ -133,10 +133,14 @@ export function weakenedCoverage(refRaw: string | null, current: { scanners: { d
   return out;
 }
 
+/** Start of the note for a new finding that is less severe than failOn. */
+export const BELOW_THRESHOLD = "new finding below the threshold: ";
+
 function describe(f: Finding): string {
   const p = findingPath(f);
   const line = f.location?.startLine;
-  return `${f.ruleId} (${f.severity}) at ${p ?? "unknown location"}${line !== undefined ? `:${line}` : ""}`;
+  const pkg = f.package ? ` in ${f.package.name} ${affectedVersions(f.package).map((v) => v.version).join(", ")}` : "";
+  return `${f.ruleId} (${f.severity})${pkg} at ${p ?? "unknown location"}${line !== undefined ? `:${line}` : ""}`;
 }
 
 export async function verifyFix(opts: VerifyOptions): Promise<VerifyResult> {
@@ -233,6 +237,22 @@ export async function verifyFix(opts: VerifyOptions): Promise<VerifyResult> {
     reject.push(`new finding: ${describe(f)}`);
   }
 
+  // What stays under the threshold does not decide anything, but the reader must know the fix brought it.
+  const minor = new Map<string, string>();
+  for (const f of after.findings) if (!f.suppressed && !severityAtLeast(f.severity, failOn) && !baselineByFp.has(f.fingerprint)) minor.set(f.fingerprint, `${BELOW_THRESHOLD}${describe(f)}`);
+  notes.push(...[...minor.values()].slice(0, 20));
+  if (minor.size > 20) notes.push(`${BELOW_THRESHOLD}${minor.size - 20} more`);
+
+  // A finding the baseline already had can still get worse: the same advisory
+  // may now hit more installed versions of the package than before.
+  for (const c of compareScans(baseline, after).versionChanges) {
+    const f = afterByFp.get(c.fingerprint)!;
+    if (c.introduced.length === 0 || f.suppressed) continue;
+    const pkg = f.package!;
+    if (c.introduced.length > c.resolved.length && severityAtLeast(f.severity, failOn)) reject.push(`new vulnerable version: ${describe(f)} now also covers ${pkg.name} ${c.introduced.join(", ")}`);
+    else notes.push(`${f.ruleId} still applies to ${pkg.name}, now installed at ${c.introduced.join(", ")}${c.resolved.length > 0 ? ` instead of ${c.resolved.join(", ")}` : ""}`);
+  }
+
   // 5. Coverage must not get worse.
   for (const c of baseline.coverage) {
     const a = after.coverage.find((x) => x.scanner === c.scanner);
@@ -282,7 +302,9 @@ export async function verifyFix(opts: VerifyOptions): Promise<VerifyResult> {
     else if (reject.length > 0 || hold.length > 0) notes.push("verify commands were not run because the security checks did not pass");
     else {
       const timeout = opts.commandTimeoutMs ?? DEFAULT_COMMAND_TIMEOUT_MS;
-      for (const cmd of cmdList) {
+      const setupError = opts.beforeCommands ? await opts.beforeCommands() : null;
+      if (setupError !== null) reject.push(`verify commands were not run: ${setupError}`);
+      for (const cmd of setupError === null ? cmdList : []) {
         log(`verify: running ${cmd}`);
         const rec = await runPolicyCommand(cmd, root, timeout);
         commands.push(rec);
@@ -303,7 +325,7 @@ export async function verifyFix(opts: VerifyOptions): Promise<VerifyResult> {
   const verdict = reject.length > 0 ? "rejected" : hold.length > 0 ? "hold" : "verified";
   const reasons = [...reject, ...hold];
   const { doc, path } = writeEvidence(
-    root,
+    opts.evidenceRoot !== undefined ? resolve(opts.evidenceRoot) : root,
     {
       schema: "blackfortress.evidence.v1",
       createdAt: now().toISOString(),

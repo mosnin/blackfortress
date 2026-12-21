@@ -11,7 +11,7 @@ import { realpathSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { markStatus } from "./baseline.js";
-import { SEVERITY_ORDER, type Finding, type ScanOptions, type ScanResult, type Severity } from "./model.js";
+import { affectedVersions, SEVERITY_ORDER, type Finding, type ScanOptions, type ScanResult, type Severity } from "./model.js";
 import { PolicyError } from "./policy.js";
 import { toCycloneDx, toJsonForAgents, toMarkdown, toSarif } from "./report/index.js";
 import { runScan, ScanInputError } from "./scan.js";
@@ -317,8 +317,11 @@ export function describeFinding(f: Finding): string {
   lines.push(`title: ${f.title}`);
   if (f.location) lines.push(`location: ${f.location.path}${f.location.startLine ? ":" + f.location.startLine : ""}`);
   if (f.location?.snippet) lines.push(`snippet: ${f.location.snippet}`);
-  if (f.package) lines.push(`package: ${f.package.ecosystem} ${f.package.name}@${f.package.version} (${f.package.manifest}${f.package.direct === undefined ? "" : f.package.direct ? ", direct" : ", transitive"})`);
-  if (f.package?.path?.length) lines.push(`dependency path: ${f.package.path.join(" > ")}`);
+  for (const l of f.otherLocations ?? []) lines.push(`also at: ${l.path}${l.startLine ? ":" + l.startLine : ""}`);
+  for (const v of f.package ? affectedVersions(f.package) : []) {
+    lines.push(`package: ${f.package!.ecosystem} ${f.package!.name}@${v.version} (${f.package!.manifest}${v.direct === undefined ? "" : v.direct ? ", direct" : ", transitive"})${v.targetVersion ? `, fixed in ${v.targetVersion}` : ""}`);
+    if (v.path) lines.push(`dependency path: ${v.path}`);
+  }
   if (f.cvss) lines.push(`cvss ${f.cvss.version}: ${f.cvss.score} ${f.cvss.vector}`);
   if (f.cwe?.length) lines.push(`cwe: ${f.cwe.join(", ")}`);
   if (f.references?.length) lines.push(`references: ${f.references.join(", ")}`);
@@ -443,6 +446,87 @@ async function cmdVerify(argv: string[], io: CliIo): Promise<number> {
   return report.verdict === "verified" ? 0 : 1;
 }
 
+async function cmdFix(argv: string[], io: CliIo): Promise<number> {
+  const p = parseArgs(argv, {
+    fingerprint: { type: "string", multiple: true },
+    package: { type: "string", multiple: true },
+    severity: { type: "string" },
+    max: { type: "string" },
+    "allow-major": { type: "boolean" },
+    base: { type: "string" },
+    "dry-run": { type: "boolean" },
+    "run-commands": { type: "boolean" },
+    "fail-on": { type: "string" },
+    offline: { type: "boolean" },
+    "no-network": { type: "boolean" },
+    "open-pr": { type: "boolean" },
+    remote: { type: "string" },
+    "base-branch": { type: "string" },
+    repo: { type: "string" },
+    quiet: { type: "boolean", short: "q" },
+  });
+  maxPositionals(p, 1, "fix");
+  const { runFix, newVersions, FixAbortedError } = await import("./fix/index.js");
+  const controller = new AbortController();
+  const opts: Parameters<typeof runFix>[0] = { root: realRoot(resolve(io.cwd, p.positionals[0] ?? ".")), env: io.env, signal: controller.signal };
+  const debug = io.env["BF_DEBUG"] === "1";
+  opts.log = (m) => (debug ? io.stderr.write(`bf: ${safeText(m)}\n`) : undefined);
+  const fingerprints = flagList(p, "fingerprint");
+  if (fingerprints) opts.fingerprints = fingerprints;
+  const packages = flagList(p, "package");
+  if (packages) opts.packages = packages;
+  const severity = parseSeverity(flagStr(p, "severity"), "--severity");
+  if (severity) opts.severity = severity;
+  const max = flagStr(p, "max");
+  if (max !== undefined) {
+    if (!/^[1-9]\d{0,3}$/.test(max)) throw new UsageError("--max must be a positive number");
+    opts.max = Number(max);
+  }
+  const base = flagStr(p, "base");
+  if (base !== undefined) opts.base = base;
+  const failOn = parseSeverity(flagStr(p, "fail-on"), "--fail-on");
+  if (failOn) opts.failOn = failOn;
+  opts.allowMajor = flagBool(p, "allow-major");
+  opts.dryRun = flagBool(p, "dry-run");
+  opts.runCommands = flagBool(p, "run-commands");
+  if (flagBool(p, "offline") || flagBool(p, "no-network")) opts.scanOptions = { offline: true };
+  const pr = { remote: flagStr(p, "remote"), baseBranch: flagStr(p, "base-branch"), repo: flagStr(p, "repo") };
+  if (flagBool(p, "open-pr")) {
+    if (opts.dryRun) throw new UsageError("--open-pr and --dry-run cannot be combined");
+    opts.pullRequest = Object.fromEntries(Object.entries(pr).filter(([, v]) => v !== undefined));
+  } else if (Object.values(pr).some((v) => v !== undefined)) throw new UsageError("--remote, --base-branch and --repo need --open-pr");
+
+  // Ctrl-C stops the running tool and still removes the temporary work trees.
+  const stop = (): void => controller.abort();
+  process.once("SIGINT", stop);
+  process.once("SIGTERM", stop);
+  try {
+    const report = await runFix(opts);
+    printJson(io, report);
+    if (!flagBool(p, "quiet")) {
+      const say = (line: string): unknown => io.stderr.write(`bf: ${safeText(line)}\n`);
+      for (const n of report.notes) say(n);
+      for (const g of report.groups) {
+        const planned = [...new Set(g.moves.map((m) => `${m.from}${m.target ? " to " + m.target : ""}`))].join(", ");
+        const moves = g.status === "fixed" ? `${[...new Set(g.moves.map((m) => m.from))].join(", ")} to ${newVersions(g) || "removed"}` : planned;
+        say(`${g.status}: ${g.package} ${moves}${g.branch && !report.dryRun ? ` on ${g.branch}` : ""}${g.status === "fixed" ? (g.testsRun ? "; tests passed" : "; tests not run") : ""}`);
+        for (const r of g.reasons) say(`  ${r}`);
+        if (g.pullRequest?.url) say(`  pull request${g.pullRequest.reused ? " (already open)" : ""}: ${g.pullRequest.url}`);
+        if (g.pullRequest?.error) say(`  pull request: ${g.pullRequest.error}`);
+      }
+      if (report.notAttempted.length > 0) say(`not attempted because of --max: ${report.notAttempted.join(", ")}`);
+      if (report.reportPath) say(`report ${report.reportPath} sha256 ${report.sha256}`);
+    }
+    return report.exitCode;
+  } catch (e) {
+    if (e instanceof FixAbortedError) throw new UsageError("fix interrupted; temporary work trees were removed");
+    throw e;
+  } finally {
+    process.removeListener("SIGINT", stop);
+    process.removeListener("SIGTERM", stop);
+  }
+}
+
 async function cmdRoutine(argv: string[], io: CliIo): Promise<number> {
   const p = parseArgs(argv, { "fail-on": { type: "string" }, offline: { type: "boolean" }, "no-network": { type: "boolean" } });
   maxPositionals(p, 1, "routine");
@@ -557,6 +641,17 @@ Commands:
       --from FILE   scan result to read (default .blackfortress/last-scan.json)
       --path DIR    repository root (default .)   --format text|json
   fix-plan [path]   Propose fixes as JSON. --from FILE, --fingerprint FP (repeatable), --offline
+  fix [path]        Fix vulnerable npm and pnpm dependencies, one local branch per package, each
+                    verified by a re-scan. Starts from a commit; the checkout is not touched.
+      --package NAME, --fingerprint FP (repeatable), --severity SEV (default: failOn), --max N
+      --dry-run           print the plan and create nothing
+      --allow-major       allow upgrades across a breaking release line
+      --base REF          commit to start from (default HEAD)
+      --run-commands      install and run the policy's verify.commands (runs repository code)
+      --open-pr           push the branch and open a draft pull request on GitHub
+          --remote NAME (default origin), --base-branch NAME, --repo OWNER/NAME
+      --fail-on SEV, --offline, --quiet, -q
+                    Exit 0 everything selected is fixed and verified, 1 something is not.
   verify [path]     Re-scan and prove fixes; writes evidence under .blackfortress/evidence.
       --baseline FILE (default .blackfortress/last-scan.json), --target FP (repeatable),
       --pin SHA256 (expected baseline resultSha256), --fail-on SEV, --run-commands, --offline
@@ -582,6 +677,7 @@ const COMMANDS: Record<string, Command> = {
   sbom: cmdSbom,
   explain: cmdExplain,
   "fix-plan": cmdFixPlan,
+  fix: cmdFix,
   verify: cmdVerify,
   routine: cmdRoutine,
   "install-agent": cmdInstallAgent,

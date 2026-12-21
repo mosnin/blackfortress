@@ -5,10 +5,11 @@
 
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
+import { devNull } from "node:os";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { canonicalJson, sha256 } from "../hash.js";
 import { writeFileNoFollow } from "../safefs.js";
-import type { Finding, FindingKind, ScannerCoverage } from "../model.js";
+import { affectedVersions, type Finding, type FindingKind, type ScannerCoverage } from "../model.js";
 import type { RoutineFindingRef } from "./types.js";
 
 /** Which scanner owns findings of a kind. Policy findings come from the policy engine, which always runs. */
@@ -50,7 +51,7 @@ export function findingRef(f: Finding): RoutineFindingRef {
   const ref: RoutineFindingRef = { fingerprint: f.fingerprint, ruleId: f.ruleId, kind: f.kind, severity: f.severity };
   const p = findingPath(f);
   if (p !== undefined) ref.path = p;
-  if (f.package) ref.package = `${f.package.ecosystem}/${f.package.name}@${f.package.version}`;
+  if (f.package) ref.package = `${f.package.ecosystem}/${f.package.name}@${affectedVersions(f.package).map((v) => v.version).join(", ")}`;
   return ref;
 }
 
@@ -60,11 +61,54 @@ export function gitHead(root: string): string | null {
   return out !== null && /^[0-9a-f]{40,64}$/.test(out.trim()) ? out.trim() : null;
 }
 
+/**
+ * Overrides that switch off every clean, smudge and process filter named in a
+ * list of git configuration keys. git runs such a filter for a changed file
+ * even in "git diff". An empty command means "no filter".
+ */
+export function driverOverrides(names: readonly string[]): (readonly [string, string])[] {
+  const filters = new Set<string>();
+  for (const n of names) {
+    const m = /^filter\.([\s\S]+)\.[a-z]+$/i.exec(n);
+    if (m) filters.add(m[1]!);
+  }
+  return [...filters].flatMap((f) => [
+    [`filter.${f}.clean`, ""],
+    [`filter.${f}.smudge`, ""],
+    [`filter.${f}.process`, ""],
+    [`filter.${f}.required`, "false"],
+  ] as const);
+}
+
+/**
+ * Environment entries that make git show objects as they are. refs/replace and
+ * info/grafts let a repository show other content for a commit than a push
+ * would send. `nowhere` is a directory without a file named "no-grafts".
+ */
+export function plainHistory(nowhere: string): NodeJS.ProcessEnv {
+  return { GIT_NO_REPLACE_OBJECTS: "1", GIT_GRAFT_FILE: join(nowhere, "no-grafts") };
+}
+
+/** Adds configuration entries through GIT_CONFIG_*, after any the caller already set, so they win over every file. */
+export function withGitConfig(env: NodeJS.ProcessEnv, entries: readonly (readonly [string, string])[]): NodeJS.ProcessEnv {
+  const n = Number(env["GIT_CONFIG_COUNT"] ?? "0");
+  const start = Number.isInteger(n) && n > 0 ? n : 0;
+  const out: NodeJS.ProcessEnv = { ...env, GIT_CONFIG_COUNT: String(start + entries.length) };
+  entries.forEach(([k, v], i) => {
+    out[`GIT_CONFIG_KEY_${start + i}`] = k;
+    out[`GIT_CONFIG_VALUE_${start + i}`] = v;
+  });
+  return out;
+}
+
 /** Runs git with a fixed argument list (no shell). Returns stdout or null on any failure. */
 export function git(root: string, args: string[]): string | null {
+  // The repository is untrusted: never let its config start an fsmonitor, hooks or filters.
+  const exec = (a: string[], env: NodeJS.ProcessEnv): string => execFileSync("git", ["-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-c", "safe.bareRepository=explicit", ...a], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 15000, maxBuffer: 16 * 1024 * 1024, env });
   try {
-    // The repository is untrusted: never let its config start an fsmonitor or hooks.
-    return execFileSync("git", ["-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", ...args], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 15000, maxBuffer: 16 * 1024 * 1024 });
+    const env = { ...process.env, ...plainHistory(devNull) };
+    const names = exec(["config", "--list", "--name-only", "-z"], env).split("\0");
+    return exec(args, withGitConfig(env, driverOverrides(names)));
   } catch {
     return null;
   }

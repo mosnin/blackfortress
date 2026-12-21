@@ -56,6 +56,8 @@ No tool acts on a deployed runtime, so none declares `environment`. If a tool is
 
 These declarations are a contract for the hosted MCP server. `remove_risk_acceptance` is declared here so that `accept_risk` has an inverse; the MCP server must expose it, or the compensation for `accept_risk` should become `manual`. If `plan_fix` ever starts storing plans, its effect must become `write`.
 
+`open_fix_pull_request` is the hosted form of `bf fix --open-pr`: one call for one finding, a draft pull request, never a merge, and never a side effect of a scan or of `plan_fix`. The stdio server that ships today does not have it. It has `prepare_fix`, which makes the same verified branch in a local checkout and cannot push; that tool is not in the manifest because a hosted service has no local checkout to leave a branch in.
+
 ## Replacing the per-repository Snyk process
 
 Today each Admetos repository runs Snyk by hand or in a workflow (`platform/docs/runbooks/snyk.md`): a `pnpm snyk` script, a `.snyk` policy with reasoned, expiring ignores, high and critical block, medium and low read weekly. BlackFortress covers the same ground with one tool and no account per repository:
@@ -68,7 +70,7 @@ Today each Admetos repository runs Snyk by hand or in a workflow (`platform/docs
 | `.snyk` excludes | `.blackfortress.json` `exclude` |
 | High and critical block | `failOn: "high"`, the default |
 | Weekly monitor snapshot | A scheduled run of the GitHub Action, or a scan on each `github.push` event once hosted |
-| Fix pull requests | Planned. Today: `bf fix-plan` proposes fixes and `bf verify` proves each one with a re-scan; nothing opens pull requests yet |
+| Fix pull requests | `bf fix` makes one local branch per vulnerable npm or pnpm package and proves it with a re-scan. It pushes and opens a draft pull request only when a person or workflow passes `--open-pr`. Nothing opens pull requests on its own, and nothing merges them. Other ecosystems get commands from `bf fix-plan` |
 
 Per repository, once the `bf` command and the GitHub Action are released:
 

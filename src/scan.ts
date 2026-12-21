@@ -13,9 +13,12 @@ import { sha256 } from "./hash.js";
 import {
   SCHEMA_VERSION,
   SEVERITY_ORDER,
+  affectedVersions,
   severityAtLeast,
+  type AffectedVersion,
   type Finding,
   type FindingKind,
+  type Location,
   type PackageRef,
   type ScanContext,
   type ScanInputs,
@@ -32,7 +35,8 @@ import {
 import { applyPolicy, loadPolicy, PolicyError, type Policy } from "./policy.js";
 import { VERSION } from "./version.js";
 import { defaultCacheDir, isInside } from "./safefs.js";
-import { scaScanner } from "./sca/index.js";
+import { combinedFix, compareVersions, normalizePyPIName, scaScanner } from "./sca/index.js";
+import { describeFixed, describeInstalled } from "./sca/fix.js";
 import { redactSecretsInText, secretsScanner } from "./secrets/index.js";
 import { sastScanner } from "./sast/index.js";
 import { configScanner } from "./config/index.js";
@@ -174,10 +178,14 @@ interface Tagged {
 }
 
 /**
- * Merges duplicates. Findings sharing a fingerprint merge (highest severity
- * wins, references and CWEs are unioned, sources joined). Then an external
- * dependency finding whose package (ecosystem, name, version) and advisory
- * id or any alias matches a built-in dependency finding merges into it.
+ * Merges duplicates without losing what made them distinct. Findings sharing
+ * a fingerprint merge: highest severity wins, references and CWEs are
+ * unioned, sources joined, every installed version kept in package.affected
+ * and every further location in otherLocations. Then an external dependency
+ * finding for the same package and manifest whose advisory id or any alias
+ * matches a built-in dependency finding merges into it, whichever installed
+ * versions each tool saw. When a built-in and an external finding merge, the
+ * built-in identity, text and per-version fix targets are kept.
  */
 export function dedupeFindings(items: readonly Tagged[]): Finding[] {
   const byFp = new Map<string, Tagged>();
@@ -188,15 +196,20 @@ export function dedupeFindings(items: readonly Tagged[]): Finding[] {
       byFp.set(it.finding.fingerprint, { finding: { ...it.finding }, external: it.external });
       order.push(it.finding.fingerprint);
     } else {
-      byFp.set(it.finding.fingerprint, { finding: mergeTwo(prev.finding, it.finding), external: prev.external && it.external });
+      const [first, second] = prev.external && !it.external ? [it, prev] : [prev, it];
+      const finding = mergeTwo(first.finding, second.finding, !first.external && second.external);
+      byFp.set(it.finding.fingerprint, { finding, external: prev.external && it.external });
     }
   }
   const merged = order.map((fp) => byFp.get(fp)!);
   const builtinDeps = merged.filter((t) => !t.external && t.finding.kind === "dependency" && t.finding.package);
+  // Ids as the scanners reported them: merging must not widen what matches next.
+  const idsOf = new Map(builtinDeps.map((t) => [t, advisoryIds(t.finding)]));
   const out: Tagged[] = [];
   for (const t of merged) {
     if (t.external && t.finding.kind === "dependency" && t.finding.package) {
-      const target = builtinDeps.find((b) => sameAdvisoryOnPackage(b.finding, t.finding));
+      const ids = advisoryIds(t.finding);
+      const target = builtinDeps.find((b) => samePackageInManifest(b.finding.package!, t.finding.package!) && intersects(idsOf.get(b)!, ids));
       if (target) {
         target.finding = mergeTwo(target.finding, t.finding, true);
         continue;
@@ -207,26 +220,119 @@ export function dedupeFindings(items: readonly Tagged[]): Finding[] {
   return out.map((t) => t.finding);
 }
 
+/**
+ * The advisory ids of a finding: its rule id and aliases. CWE ids and URLs
+ * also live in `references`, but two different advisories routinely share
+ * those, so matching on them would swallow one of the two.
+ */
 function advisoryIds(f: Finding): Set<string> {
   const ids = new Set<string>([f.ruleId.toUpperCase()]);
-  for (const r of f.references ?? []) ids.add(r.toUpperCase());
+  for (const r of f.references ?? []) {
+    if (/^[A-Za-z][A-Za-z0-9]*-[A-Za-z0-9._:-]+$/.test(r) && !/^CWE-/i.test(r)) ids.add(r.toUpperCase());
+  }
   return ids;
 }
 
-function sameAdvisoryOnPackage(a: Finding, b: Finding): boolean {
-  const pa = a.package;
-  const pb = b.package;
-  if (!pa || !pb) return false;
-  if (pa.ecosystem.toLowerCase() !== pb.ecosystem.toLowerCase() || pa.name !== pb.name || pa.version !== pb.version) return false;
-  const ia = advisoryIds(a);
-  for (const id of advisoryIds(b)) if (ia.has(id)) return true;
+function intersects(a: ReadonlySet<string>, b: ReadonlySet<string>): boolean {
+  for (const x of b) if (a.has(x)) return true;
   return false;
 }
 
-/** Merges `b` into `a`. With `keepIdentity`, `a`'s fingerprint, ruleId and text are kept even if `b` is more severe. */
+function samePackageInManifest(a: PackageRef, b: PackageRef): boolean {
+  if (a.ecosystem.toLowerCase() !== b.ecosystem.toLowerCase() || a.manifest !== b.manifest) return false;
+  return a.ecosystem === "PyPI" ? normalizePyPIName(a.name) === normalizePyPIName(b.name) : a.name === b.name;
+}
+
+/** True when two tools name the same installed version: Go tools disagree on the "v", Python ones on trailing zeros. */
+function sameVersion(ecosystem: string, a: string, b: string): boolean {
+  if (a === b) return true;
+  if (ecosystem === "Go") return a.replace(/^v/, "") === b.replace(/^v/, "");
+  return ecosystem === "PyPI" && compareVersions(ecosystem, a, b) === 0;
+}
+
+/**
+ * Union of two package references for the same package and manifest, lowest
+ * version first. `a` wins on every conflict. With `trustA`, a version `a`
+ * reports without a target stays without one; otherwise `b` may supply it.
+ */
+function mergePackageRefs(a: PackageRef, b: PackageRef, trustA: boolean): PackageRef {
+  if (!samePackageInManifest(a, b)) return a;
+  const versions: AffectedVersion[] = affectedVersions(a).map((v) => ({ ...v }));
+  for (const vb of affectedVersions(b)) {
+    const va = versions.find((v) => sameVersion(a.ecosystem, v.version, vb.version));
+    if (!va) {
+      versions.push({ ...vb });
+      continue;
+    }
+    if (va.path === undefined && va.direct !== true && vb.path !== undefined) va.path = vb.path;
+    if (va.direct === undefined && vb.direct !== undefined) va.direct = vb.direct;
+    if (va.targetVersion === undefined && !trustA && vb.targetVersion !== undefined) va.targetVersion = vb.targetVersion;
+  }
+  versions.sort((x, y) => compareVersions(a.ecosystem, x.version, y.version));
+  const lowest = versions[0]!;
+  const out: PackageRef = { ecosystem: a.ecosystem, name: a.name, version: lowest.version, manifest: a.manifest };
+  if (lowest.direct !== undefined) out.direct = lowest.direct;
+  const same = [a, b].filter((p) => sameVersion(a.ecosystem, p.version, lowest.version));
+  const license = same.find((p) => p.license !== undefined)?.license;
+  if (license !== undefined) out.license = license;
+  const path = same.find((p) => p.path !== undefined)?.path;
+  if (path !== undefined && lowest.direct !== true) out.path = path;
+  if (a.affected || b.affected || versions.length > 1) out.affected = versions;
+  return out;
+}
+
+const versionNames = (p: PackageRef): string => affectedVersions(p).map((v) => v.version).join(", ");
+
+/** True when both references cover the same versions with the same fix targets. */
+function sameCoverage(a: PackageRef, b: PackageRef): boolean {
+  const key = (p: PackageRef): string => affectedVersions(p).map((v) => `${v.version}>${v.targetVersion ?? ""}`).join(",");
+  return key(a) === key(b);
+}
+
+/** After a merge added installed versions or fix targets to `before`, makes title, description and fix say so. */
+function refreshVersions(f: Finding, before: PackageRef): void {
+  const pkg = f.package!;
+  const oldPrefix = `${before.name}@${versionNames(before)}: `;
+  const newPrefix = `${pkg.name}@${versionNames(pkg)}: `;
+  if (newPrefix !== oldPrefix) f.title = newPrefix + (f.title.startsWith(oldPrefix) ? f.title.slice(oldPrefix.length) : f.title);
+  const installed = describeInstalled(before);
+  const fixed = describeFixed(before);
+  const paragraphs = f.description.split("\n\n");
+  const kept = paragraphs.filter((p) => p !== installed && p !== fixed);
+  const at = paragraphs.indexOf(installed);
+  const lines = [describeInstalled(pkg), ...(f.kind === "dependency" ? [describeFixed(pkg)] : [])];
+  kept.splice(at < 0 ? kept.length : at, 0, ...lines);
+  f.description = kept.join("\n\n");
+  if (f.kind === "dependency" && affectedVersions(pkg).length > 1) {
+    // The lockfile text is not at hand here; the earlier commands tell yarn berry from classic.
+    const berry = f.fix?.commands?.some((c) => c.startsWith("yarn up "));
+    f.fix = combinedFix(pkg, berry ? "yarn-berry" : undefined);
+  }
+}
+
+/** Every place either finding reports, except the first, without snippets. */
+function mergeLocations(a: Finding, b: Finding): { location?: Location; otherLocations?: Location[] } {
+  const all = [a.location, ...(a.otherLocations ?? []), b.location, ...(b.otherLocations ?? [])].filter((l): l is Location => l !== undefined);
+  const first = all[0];
+  if (!first) return {};
+  const key = (l: Location): string => `${l.path}\u0000${l.startLine ?? 0}\u0000${l.startColumn ?? 0}`;
+  const covered = new Set([key(first)]);
+  const rest: Location[] = [];
+  for (const l of all.slice(1)) {
+    // A location without a line says no more than one in the same file.
+    if (covered.has(key(l)) || (l.startLine === undefined && l.path === first.path)) continue;
+    covered.add(key(l));
+    const { snippet: _snippet, ...bare } = l;
+    rest.push(bare);
+  }
+  return rest.length > 0 ? { location: first, otherLocations: rest } : { location: first };
+}
+
+/** Merges `b` into `a`. With `keepIdentity`, `a`'s fingerprint, ruleId, text and fix are kept even if `b` is more severe. */
 function mergeTwo(a: Finding, b: Finding, keepIdentity = false): Finding {
   const bWins = SEVERITY_ORDER[b.severity] > SEVERITY_ORDER[a.severity];
-  const base: Finding = bWins && !keepIdentity ? { ...b } : { ...a };
+  const textFromB = bWins && !keepIdentity;
+  const base: Finding = textFromB ? { ...b } : { ...a };
   if (bWins) {
     base.severity = b.severity;
     if (b.cvss) base.cvss = b.cvss;
@@ -237,10 +343,22 @@ function mergeTwo(a: Finding, b: Finding, keepIdentity = false): Finding {
   const cwe = unionList(a.cwe, b.cwe, []);
   if (cwe.length > 0) base.cwe = cwe;
   base.source = unionList(a.source.split(","), b.source.split(","), []).join(",");
-  base.fix = a.fix ?? b.fix;
-  if (bWins && !keepIdentity && b.fix) base.fix = b.fix;
-  base.location = base.location ?? a.location ?? b.location;
-  base.package = base.package ?? a.package ?? b.package;
+  const fix = (textFromB ? b.fix : a.fix) ?? a.fix ?? b.fix;
+  if (fix) base.fix = fix;
+  // One occurrence accepted inline does not accept the others.
+  if (a.suppressed && b.suppressed) base.suppressed = (textFromB ? b : a).suppressed;
+  else delete base.suppressed;
+  const lead = !!a.suppressed === !!b.suppressed ? textFromB : !!a.suppressed;
+  Object.assign(base, lead ? mergeLocations(b, a) : mergeLocations(a, b));
+  const own = textFromB ? b.package : a.package;
+  if (a.package && b.package) {
+    base.package = mergePackageRefs(a.package, b.package, keepIdentity);
+    if (!sameCoverage(base.package, own!)) {
+      const fixed = [a.fix, b.fix].find((x) => x?.targetVersion !== undefined);
+      if (base.fix?.targetVersion === undefined && fixed) base.fix = fixed;
+      refreshVersions(base, own!);
+    }
+  } else if (a.package ?? b.package) base.package = (a.package ?? b.package)!;
   return base;
 }
 

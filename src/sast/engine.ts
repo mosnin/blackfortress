@@ -3,13 +3,13 @@
 //
 // Runs code rules over one file's text. Pure: no file system access.
 
-import type { Finding } from "../model.js";
+import { SEVERITY_ORDER, type Finding } from "../model.js";
 import { fingerprint } from "../fingerprint.js";
-import { lexLines, matchInCode, type LexedLine } from "../rules/lexer.js";
+import { lexLines, type LexedLine } from "../rules/lexer.js";
 import { pathConfidenceFactor, roundConfidence } from "../rules/paths.js";
 import { inlineSuppression } from "../rules/suppress.js";
 import { detectLanguage, type SastLanguage } from "./language.js";
-import type { CodeRule } from "./rule.js";
+import type { Adjustment, CodeRule } from "./rule.js";
 import { CODE_RULES } from "./rules.js";
 
 export const SAST_SOURCE = "bf-sast";
@@ -37,31 +37,49 @@ export function scanCodeAs(path: string, text: string, lang: SastLanguage, rules
     const line = lines[i]!;
     if (line.code.trim() === "" || line.raw.length > MAX_LINE_LENGTH) continue;
     for (const rule of applicable) {
-      const m = evaluate(rule, lines, i);
+      const m = evaluate(rule, lines, i, path, text);
       if (!m) continue;
-      findings.push(toFinding(rule, path, line, i, m.index, factor, inlineSuppression(rawLines, i, rule.id)));
+      findings.push(toFinding(rule, path, line, i, m, factor, inlineSuppression(rawLines, i, rule.id)));
     }
   }
   return findings;
 }
 
-function evaluate(rule: CodeRule, lines: readonly LexedLine[], i: number): RegExpExecArray | null {
+interface RuleMatch {
+  index: number;
+  adjustment: Adjustment;
+}
+
+/** The most serious match of a rule on one line, so a safe call never hides a risky one after it. */
+function evaluate(rule: CodeRule, lines: readonly LexedLine[], i: number, path: string, text: string): RuleMatch | null {
   const line = lines[i]!;
   if (rule.lineRequires && !rule.lineRequires.test(line.code)) return null;
-  const m = matchInCode(rule.trigger, line);
-  if (!m) return null;
-  if (rule.requires || rule.excludes) {
-    const tail = tailFrom(lines, i, m.index, rule.continuation ?? 0);
-    if (rule.requires && !rule.requires.every((re) => re.test(tail))) return null;
-    if (rule.excludes && rule.excludes.some((re) => re.test(tail))) return null;
-  }
   if (rule.near) {
     const from = Math.max(0, i - rule.near.before);
     const to = Math.min(lines.length - 1, i + rule.near.after);
     const window = lines.slice(from, to + 1).map((l) => l.code).join("\n");
     if (!rule.near.pattern.test(window)) return null;
   }
-  return m;
+  const rank = (a: Adjustment): number => SEVERITY_ORDER[a.severity ?? rule.severity];
+  let best: RuleMatch | null = null;
+  for (const m of line.code.matchAll(rule.trigger)) {
+    if (line.inString[m.index] === 1) continue;
+    const tail = tailFrom(lines, i, m.index, rule.continuation ?? 0);
+    if (rule.requires && !rule.requires.every((re) => re.test(tail))) continue;
+    if (rule.excludes && rule.excludes.some((re) => re.test(tail))) continue;
+    const ctx = { tail, text, path, around: rule.adjust ? aroundLine(lines, i) : "" };
+    if (rule.excludeWhen?.(ctx)) continue;
+    const adjustment = rule.adjust?.(ctx) ?? {};
+    if (best === null || rank(adjustment) > rank(best.adjustment)) best = { index: m.index, adjustment };
+  }
+  return best;
+}
+
+function aroundLine(lines: readonly LexedLine[], i: number): string {
+  return lines
+    .slice(Math.max(0, i - 10), i + 11)
+    .map((l) => l.code.slice(0, MAX_LINE_LENGTH))
+    .join("\n");
 }
 
 function tailFrom(lines: readonly LexedLine[], i: number, col: number, continuation: number): string {
@@ -70,21 +88,21 @@ function tailFrom(lines: readonly LexedLine[], i: number, col: number, continuat
   return parts.join(" ");
 }
 
-function toFinding(rule: CodeRule, path: string, line: LexedLine, index: number, col: number, factor: number, suppressedReason: string | null): Finding {
+function toFinding(rule: CodeRule, path: string, line: LexedLine, index: number, m: RuleMatch, factor: number, suppressedReason: string | null): Finding {
   const matched = line.raw.trim();
   const f: Finding = {
     fingerprint: fingerprint({ kind: "code", ruleId: rule.id, path, matched }),
     kind: "code",
     ruleId: rule.id,
     title: rule.title,
-    description: rule.description,
-    severity: rule.severity,
-    confidence: roundConfidence(rule.confidence * factor),
+    description: m.adjustment.note ? `${rule.description} ${m.adjustment.note}` : rule.description,
+    severity: m.adjustment.severity ?? rule.severity,
+    confidence: roundConfidence((m.adjustment.confidence ?? rule.confidence) * factor),
     location: {
       path,
       startLine: index + 1,
       endLine: index + 1,
-      startColumn: col + 1,
+      startColumn: m.index + 1,
       snippet: matched.length > SNIPPET_MAX ? matched.slice(0, SNIPPET_MAX) + "..." : matched,
     },
     cwe: [...rule.cwe],

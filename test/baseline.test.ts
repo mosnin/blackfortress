@@ -50,3 +50,26 @@ test("markStatus sets status and reseals the hash", () => {
   const none = markStatus(result(["a"]), null);
   assert.equal(none.findings[0]!.status, "new");
 });
+
+function withVersions(fp: string, versions: string[] | null): ScanResult {
+  const r = result([fp]);
+  const pkg = { ecosystem: "npm" as const, name: "x", version: versions?.[0] ?? "1.0.0", manifest: "package-lock.json" };
+  r.findings[0]!.package = versions ? { ...pkg, affected: versions.map((version) => ({ version })) } : pkg;
+  return r;
+}
+
+test("compareScans: fixing one of two installed versions is not fixed", () => {
+  const d = compareScans(withVersions("a", ["1.1.0", "2.0.0"]), withVersions("a", ["2.0.0"]));
+  assert.deepEqual(fps(d.fixed), []);
+  assert.deepEqual(fps(d.unchanged), ["a"]);
+  assert.deepEqual(d.versionChanges, [{ fingerprint: "a", resolved: ["1.1.0"], introduced: [], remaining: ["2.0.0"] }]);
+});
+
+test("compareScans: a further vulnerable version on a known finding is reported", () => {
+  const d = compareScans(withVersions("a", ["1.1.0"]), withVersions("a", ["1.1.0", "2.0.0"]));
+  assert.deepEqual(fps(d.added), []);
+  assert.deepEqual(d.versionChanges, [{ fingerprint: "a", resolved: [], introduced: ["2.0.0"], remaining: ["1.1.0"] }]);
+  assert.deepEqual(compareScans(withVersions("a", ["1.1.0"]), withVersions("a", ["1.1.0"])).versionChanges, []);
+  // A baseline from before package.affected cannot say what it covered.
+  assert.deepEqual(compareScans(withVersions("a", null), withVersions("a", ["1.0.0", "2.0.0"])).versionChanges, []);
+});

@@ -4,7 +4,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { hookCheck, toClaudeHookOutput } from "../../src/harness/hook.js";
-import { fakeValues } from "../secrets/fake.js";
+import { ALNUM, Fake, fakeValues } from "../secrets/fake.js";
 
 const V = fakeValues(4242);
 const AWS = V["AWS_ACCESS_KEY"]!;
@@ -49,6 +49,18 @@ test("a medium-severity match asks instead of denying", () => {
   assert.equal(d.decision, "ask", d.reason);
   assert.ok(d.reason!.includes("BF-SECRET-JWT"));
   assertNoLeak(JSON.stringify(d), JWT);
+});
+
+test("a generic value that is rated low only for its place still asks", () => {
+  const value = new Fake(77).chars(ALNUM, 32);
+  for (const [file_path, content] of [["tests/a.py", `client_secret = "${value}"\n`], ["apps/docs/config.ts", `export default { apiToken: "${value}" };\n`], ["config/.env.example", `API_TOKEN=${value}\n`], ["/abs/repo/docs/setup.md", `    client_secret = "${value}"\n`]] as const) {
+    const d = hookCheck(event("Write", { file_path, content }));
+    assert.equal(d.decision, "ask", file_path);
+    assert.deepEqual(d.findings, [{ ruleId: "BF-SECRET-GENERIC", severity: "medium", line: 1 }]);
+    assertNoLeak(JSON.stringify(d), value);
+  }
+  // Low for another reason, or a placeholder: nothing to ask.
+  for (const [file_path, content] of [["tests/a.py", 'JWT_SECRET = "my-super-secret-jwt-key-2024"\n'], ["docs/ci.yml", "URL: postgresql://acme:acme@localhost:5432/acme\n"], ["tests/package-lock.json", `{ "token": "${value}" }\n`]] as const) assert.equal(hookCheck(event("Write", { file_path, content })).decision, "allow", file_path);
 });
 
 test("clean writes and other tools are allowed", () => {

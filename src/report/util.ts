@@ -3,8 +3,8 @@
 //
 // Small helpers shared by the report writers. Pure functions only.
 
-import type { Finding, Severity } from "../model.js";
-import { SEVERITY_ORDER } from "../model.js";
+import type { AffectedVersion, Finding, Severity } from "../model.js";
+import { SEVERITY_ORDER, affectedVersions } from "../model.js";
 
 export const TOOL_DISPLAY_NAME = "BlackFortress";
 export const TOOL_INFORMATION_URI = "https://github.com/mosnin/blackfortress";
@@ -95,7 +95,14 @@ export function oneLine(text: string): string {
   return stripControl(text.replace(/\s+/g, " ")).trim();
 }
 
+/** "name@1.1.12, 5.0.4": the package with every installed version the finding covers. */
 export function packageLabel(f: Finding): string | undefined {
   if (!f.package) return undefined;
-  return `${f.package.name}@${f.package.version}`;
+  return `${f.package.name}@${affectedVersions(f.package).map((v) => v.version).join(", ")}`;
+}
+
+/** The covered versions when there is more than one, else an empty list: one version needs no breakdown. */
+export function severalVersions(f: Finding): AffectedVersion[] {
+  const versions = f.package ? affectedVersions(f.package) : [];
+  return versions.length > 1 ? versions : [];
 }

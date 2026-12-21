@@ -3,7 +3,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { exitCodeFor, hookOutput, main, parseArgs, parseSeverity, safeText, UsageError, type CliIo, type FlagSpec } from "../../src/cli.js";
+import { describeFinding, exitCodeFor, hookOutput, main, parseArgs, parseSeverity, safeText, UsageError, type CliIo, type FlagSpec } from "../../src/cli.js";
 import { VERSION } from "../../src/version.js";
 
 const SPEC: FlagSpec = {
@@ -83,6 +83,7 @@ test("main: help, version and usage errors", async () => {
   let io = fakeIo();
   assert.equal(await main([], io), 0);
   assert.match(io.out, /Usage: bf <command>/);
+  for (const t of ["fix [path]", "--open-pr", "--run-commands", "--allow-major"]) assert.ok(io.out.includes(t), t);
   io = fakeIo();
   assert.equal(await main(["version"], io), 0);
   assert.equal(io.out, VERSION + "\n");
@@ -98,4 +99,16 @@ test("main: help, version and usage errors", async () => {
   assert.match(io.err, /expires must be in the future/);
   io = fakeIo();
   assert.equal(await main(["explain"], io), 2);
+});
+
+test("explain names every installed version and every place", () => {
+  const text = describeFinding({
+    fingerprint: "bf1:x", kind: "dependency", ruleId: "GHSA-1", title: "t", description: "d", severity: "high", confidence: 1, source: "bf-sca",
+    location: { path: "a", startLine: 1 },
+    otherLocations: [{ path: "a", startLine: 9 }],
+    package: { ecosystem: "npm", name: "two-line", version: "1.0.0", manifest: "package-lock.json", affected: [{ version: "1.0.0", direct: true, targetVersion: "1.0.5" }, { version: "2.0.0", direct: false, path: "p > two-line" }] },
+  });
+  assert.match(text, /two-line@1\.0\.0 \(package-lock\.json, direct\), fixed in 1\.0\.5/);
+  assert.match(text, /two-line@2\.0\.0 \(package-lock\.json, transitive\)\ndependency path: p > two-line/);
+  assert.match(text, /also at: a:9/);
 });

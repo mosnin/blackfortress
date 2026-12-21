@@ -2,6 +2,7 @@
 // Copyright (c) 2026 mosnin
 
 import { test } from "node:test";
+import { ALNUM, Fake } from "./secrets/fake.js";
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -135,13 +136,81 @@ test("dedupeFindings: external dependency finding merges into the built-in one b
     { finding: builtin, external: false },
     { finding: otherVersion, external: true },
   ]);
-  assert.equal(out.length, 2);
-  const merged = out.find((f) => f.fingerprint === builtin.fingerprint)!;
+  assert.equal(out.length, 1);
+  const merged = out[0]!;
+  assert.equal(merged.fingerprint, builtin.fingerprint);
   assert.equal(merged.ruleId, "GHSA-aaaa-bbbb-cccc");
   assert.equal(merged.severity, "critical");
   assert.equal(merged.source, "bf-sca,osv-scanner");
   assert.ok(merged.references!.includes("GHSA-zzzz"));
-  assert.ok(out.some((f) => f.fingerprint === "bf1:other"));
+  // The version only the external tool saw is kept, not dropped.
+  assert.equal(merged.package!.version, "4.17.20");
+  assert.deepEqual(merged.package!.affected!.map((v) => v.version), ["4.17.20", "4.17.21"]);
+  assert.match(merged.title, /^lodash@4\.17\.20, 4\.17\.21: /);
+});
+
+test("dedupeFindings: an external finding in another manifest stays separate", () => {
+  const ext = dep({ fingerprint: "bf1:other", ruleId: "CVE-2021-0001", references: [], source: "osv-scanner", package: { ...PKG, manifest: "apps/web/package-lock.json" } });
+  const out = dedupeFindings([{ finding: dep(), external: false }, { finding: ext, external: true }]);
+  assert.deepEqual(out.map((f) => f.package!.manifest), ["package-lock.json", "apps/web/package-lock.json"]);
+});
+
+test("dedupeFindings: a shared CWE or URL does not make two advisories the same", () => {
+  const url = "https://example.test/commit/1";
+  const same = dep({ references: ["CVE-2021-0001", "CWE-79", url], source: "osv-scanner" });
+  const other = dep({ fingerprint: "bf1:other", ruleId: "GHSA-dddd-eeee-ffff", references: ["CVE-2021-0002", "CWE-79", url], source: "osv-scanner" });
+  const out = dedupeFindings([
+    { finding: dep({ references: ["CVE-2021-0001", url] }), external: false },
+    { finding: same, external: true },
+    { finding: other, external: true },
+  ]);
+  assert.deepEqual(out.map((f) => f.ruleId), ["GHSA-aaaa-bbbb-cccc", "GHSA-dddd-eeee-ffff"]);
+});
+
+test("dedupeFindings: findings that differ only in version merge with every version and target", () => {
+  const one = (version: string, targetVersion: string | undefined, over: Partial<Finding> = {}): Finding =>
+    dep({
+      title: `lodash@${version}: Prototype pollution`,
+      description: `Details.\n\nInstalled: lodash ${version} in package-lock.json.\n\n${targetVersion ? `Fixed in ${targetVersion}.` : "No fixed version published."}`,
+      package: { ...PKG, version, affected: [targetVersion ? { version, targetVersion } : { version }] },
+      fix: targetVersion ? { type: "upgrade", summary: "s", targetVersion, commands: [`npm install lodash@${targetVersion}`], automatable: true } : { type: "remove", summary: "none", automatable: false },
+      ...over,
+    });
+  // The higher version comes first and the lower one is more severe.
+  for (const external of [false, true]) {
+    const [f, ...rest] = dedupeFindings([
+      { finding: one("4.17.20", "4.17.21"), external },
+      { finding: one("3.10.1", "3.10.2", { severity: "critical" }), external },
+    ]);
+    assert.equal(rest.length, 0);
+    assert.equal(f!.severity, "critical");
+    assert.equal(f!.package!.version, "3.10.1");
+    assert.deepEqual(f!.package!.affected, [{ version: "3.10.1", targetVersion: "3.10.2" }, { version: "4.17.20", targetVersion: "4.17.21" }]);
+    assert.equal(f!.title, "lodash@3.10.1, 4.17.20: Prototype pollution");
+    assert.equal(f!.description, "Details.\n\nInstalled: lodash 3.10.1, 4.17.20 in package-lock.json.\n\nFixed in: 3.10.2 for 3.10.1, 4.17.21 for 4.17.20.");
+    assert.equal(f!.fix!.targetVersion, "4.17.21");
+    assert.match(f!.fix!.summary, /3\.10\.1 to 3\.10\.2, 4\.17\.20 to 4\.17\.21/);
+  }
+  // One of the two has no fix: no single target may claim to clear the finding.
+  const [g] = dedupeFindings([{ finding: one("3.10.1", undefined), external: false }, { finding: one("4.17.20", "4.17.21"), external: false }]);
+  assert.equal(g!.fix!.targetVersion, undefined);
+  assert.equal(g!.fix!.automatable, false);
+  assert.match(g!.fix!.summary, /No fixed version is published for the installed 3\.10\.1/);
+});
+
+test("dedupeFindings: repeated occurrences keep every location, and an inline accept covers only its own line", () => {
+  const at = (startLine: number, over: Partial<Finding> = {}): { finding: Finding; external: boolean } => ({ finding: code({ location: { path: "a.js", startLine, snippet: "eval(x)" }, ...over }), external: false });
+  const [f] = dedupeFindings([at(3), at(9), at(9), at(20)]);
+  assert.equal(f!.location!.startLine, 3);
+  assert.deepEqual(f!.otherLocations, [{ path: "a.js", startLine: 9 }, { path: "a.js", startLine: 20 }]);
+
+  const ok = { reason: "constant input", by: "inline" as const };
+  const [g] = dedupeFindings([at(3, { suppressed: ok }), at(9)]);
+  assert.equal(g!.suppressed, undefined);
+  assert.equal(g!.location!.startLine, 9, "the active occurrence leads");
+  assert.deepEqual(g!.otherLocations, [{ path: "a.js", startLine: 3 }]);
+  const [h] = dedupeFindings([at(3, { suppressed: ok }), at(9, { suppressed: ok })]);
+  assert.deepEqual(h!.suppressed, ok);
 });
 
 test("runScan: invalid root throws with a code", async () => {
@@ -316,7 +385,7 @@ test("computeVerdict: nothing attempted or zero files examined holds", () => {
 });
 
 test("runScan: a policy that disables every scanner, or excludes everything, holds", async () => {
-  const token = "ghp" + "_aBcDeFgHiJkLmNoPqRsTuVwXyZ0123456789";
+  const token = "ghp" + "_" + new Fake(1).chars(ALNUM, 36);
   const root = tree({ "a.js": `const t = "${token}";\n`, ".blackfortress.json": JSON.stringify({ scanners: { disable: ["sca", "secrets", "sast", "config", "license"] } }) });
   const root2 = tree({ "a.js": `const t = "${token}";\n`, ".blackfortress.json": JSON.stringify({ exclude: ["**"] }) });
   try {
@@ -350,7 +419,7 @@ test("runScan: git-tracked files in build/ and vendor/ are checked for secrets o
     t.skip("git not installed");
     return;
   }
-  const token = "ghp" + "_aBcDeFgHiJkLmNoPqRsTuVwXyZ0123456789";
+  const token = "ghp" + "_" + new Fake(1).chars(ALNUM, 36);
   const root = tree({ "build/app.js": `const t = "${token}";\neval(req.query.x);\n`, "vendor/lib.js": "eval(req.query.x);\n", "dist/untracked.js": `const t = "${token}";\n`, "src/ok.js": "ok();\n" });
   try {
     const g = (...a: string[]): void => void execFileSync("git", ["-c", "user.name=T", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", ...a], { cwd: root, stdio: "ignore" });
@@ -369,7 +438,7 @@ test("runScan: git-tracked files in build/ and vendor/ are checked for secrets o
 });
 
 test("runScan: code and config snippets are redacted like secret snippets", async () => {
-  const token = "ghp" + "_aBcDeFgHiJkLmNoPqRsTuVwXyZ0123456789";
+  const token = "ghp" + "_" + new Fake(1).chars(ALNUM, 36);
   const root = tree({
     "app.py": `import requests\nrequests.get("https://x", headers={"Authorization": "Bearer ${token}"}, verify=False)\n`,
     Dockerfile: `FROM alpine:3.19\nENV DB_PASSWORD=Sup3rS3cretPassw0rdQ\nRUN curl -H "Authorization: token ${token}" https://x.example/i.sh | sh\n`,

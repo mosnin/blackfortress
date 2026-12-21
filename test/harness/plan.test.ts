@@ -135,3 +135,35 @@ test("secrets get a rotate plan, code gets an edit plan, suppressed findings are
   assert.ok(c!.title.includes("src/a.js:10"));
   assert.deepEqual(c!.filesExpectedToChange, ["src/a.js"]);
 });
+
+const twoLine = (versions: [string, string?][]): PackageRef => ({ ecosystem: "npm", name: "two-line", version: versions[0]![0], manifest: "package-lock.json", affected: versions.map(([version, targetVersion]) => ({ version, ...(targetVersion ? { targetVersion } : {}) })) });
+
+test("several installed versions get a target each, and no command drags one line onto the other", () => {
+  const root = tempRepo({});
+  try {
+    const [p] = planFixes(result([dep("GHSA-1", twoLine([["1.0.0", "1.0.5"], ["2.0.0", "2.0.3"]]), "2.0.3"), dep("GHSA-2", twoLine([["2.0.0", "2.0.9"]]), "2.0.9")]), root);
+    assert.deepEqual(p!.package!.currentVersions, ["1.0.0", "2.0.0"]);
+    assert.deepEqual(p!.package!.versions!.map((v) => v.targetVersion), ["1.0.5", "2.0.9"]);
+    assert.equal(p!.title, "Upgrade two-line 1.0.0 to 1.0.5, 2.0.0 to 2.0.9 (package-lock.json)");
+    assert.deepEqual(p!.commands, []);
+    assert.equal(p!.automatable, false);
+    assert.equal(p!.requiresHuman, false);
+    assert.ok(p!.notes.some((n) => n.includes("bf fix")));
+    const [gap] = planFixes(result([dep("GHSA-1", twoLine([["1.0.0", "1.0.5"], ["2.0.0"]]), undefined)]), root);
+    assert.equal(gap!.requiresHuman, true);
+    assert.ok(gap!.notes.some((n) => n.includes("No fixed version is published for: GHSA-1")));
+  } finally {
+    cleanup(root);
+  }
+});
+
+test("a smaller step that clears part of the advisories is named", () => {
+  const root = tempRepo({});
+  try {
+    const [p] = planFixes(result([dep("GHSA-1", twoLine([["9.0.0", "9.0.7"]]), "9.0.7"), dep("GHSA-2", twoLine([["9.0.0", "11.0.0"]]), "11.0.0")]), root);
+    assert.equal(p!.package!.targetVersion, "11.0.0");
+    assert.ok(p!.notes.some((n) => n.includes("9.0.0 to 9.0.7 fixes GHSA-1")), p!.notes.join());
+  } finally {
+    cleanup(root);
+  }
+});

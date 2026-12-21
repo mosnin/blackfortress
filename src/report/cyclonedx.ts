@@ -5,7 +5,7 @@
 // style vulnerabilities section built from dependency findings.
 
 import { basename } from "node:path";
-import type { Finding, PackageRef, ScanResult, Severity } from "../model.js";
+import { affectedVersions, type Finding, type PackageRef, type ScanResult, type Severity } from "../model.js";
 import { canonicalJson, sha256 } from "../hash.js";
 import { purlFor, purlParts } from "./purl.js";
 import { TOOL_DISPLAY_NAME, TOOL_INFORMATION_URI, cweNumbers } from "./util.js";
@@ -88,6 +88,31 @@ function componentFor(pkg: PackageRef): CdxComponent {
   return c;
 }
 
+/** One reference per installed version the finding covers. Only the lowest one's license is known here. */
+function affectedRefs(pkg: PackageRef): PackageRef[] {
+  return affectedVersions(pkg).map((v) => {
+    const ref: PackageRef = { ecosystem: pkg.ecosystem, name: pkg.name, version: v.version, manifest: pkg.manifest };
+    if (v.direct !== undefined) ref.direct = v.direct;
+    if (v.version === pkg.version && pkg.license) ref.license = pkg.license;
+    return ref;
+  });
+}
+
+/**
+ * Folds a second occurrence of the same purl into its component: the same
+ * version locked in several manifests is one component that names them all.
+ */
+function addOccurrence(c: CdxComponent, again: CdxComponent): void {
+  if (!c.licenses && again.licenses) c.licenses = again.licenses;
+  const props = (c.properties ??= []);
+  for (const p of again.properties ?? []) {
+    const direct = p.name === "blackfortress:direct" ? props.find((x) => x.name === p.name) : undefined;
+    if (direct) {
+      if (p.value === "true") direct.value = "true";
+    } else if (!props.some((x) => x.name === p.name && x.value === p.value)) props.push(p);
+  }
+}
+
 function ratingMethod(version: string): CdxRating["method"] {
   if (version.startsWith("4")) return "CVSSv4";
   if (version === "3.1") return "CVSSv31";
@@ -108,7 +133,6 @@ function analysisFor(f: Finding): CdxVulnerability["analysis"] {
 }
 
 function vulnerabilityFor(f: Finding & { package: PackageRef }): CdxVulnerability {
-  const ref = purlFor(f.package);
   const ratings: CdxRating[] = [];
   if (f.cvss) {
     const method = ratingMethod(f.cvss.version);
@@ -126,7 +150,7 @@ function vulnerabilityFor(f: Finding & { package: PackageRef }): CdxVulnerabilit
     source: { name: "OSV", url: osvUrl(f.ruleId) },
     ratings,
     description: f.description || f.title,
-    affects: [{ ref, versions: [{ version: f.package.version, status: "affected" }] }],
+    affects: affectedRefs(f.package).map((p) => ({ ref: purlFor(p), versions: [{ version: p.version, status: "affected" }] })),
     analysis: analysisFor(f),
   };
   if (aliases.length) v.references = [...new Set(aliases)].map((id) => ({ id, source: { name: "OSV", url: osvUrl(id) } }));
@@ -144,16 +168,18 @@ function cmp(a: string, b: string): number {
 /** Converts a scan result into a CycloneDX 1.6 JSON BOM. */
 export function toCycloneDx(r: ScanResult): CycloneDxBom {
   const components = new Map<string, CdxComponent>();
-  for (const p of r.packages) {
+  const add = (p: PackageRef): void => {
     const c = componentFor(p);
-    if (!components.has(c["bom-ref"])) components.set(c["bom-ref"], c);
-  }
+    const known = components.get(c["bom-ref"]);
+    if (known) addOccurrence(known, c);
+    else components.set(c["bom-ref"], c);
+  };
+  for (const p of r.packages) add(p);
   const vulnerabilities: CdxVulnerability[] = [];
   for (const f of r.findings) {
     if (f.kind !== "dependency" || !f.package) continue;
     const withPkg = f as Finding & { package: PackageRef };
-    const c = componentFor(withPkg.package);
-    if (!components.has(c["bom-ref"])) components.set(c["bom-ref"], c);
+    for (const p of affectedRefs(withPkg.package)) add(p);
     vulnerabilities.push(vulnerabilityFor(withPkg));
   }
   vulnerabilities.sort((a, b) => cmp(a.id, b.id) || cmp(a["bom-ref"], b["bom-ref"]));

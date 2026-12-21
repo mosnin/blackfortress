@@ -3,14 +3,15 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { chmodSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { runScan } from "../../src/scan.js";
 import { strictestSeverity, verifyFix, weakenedCoverage } from "../../src/harness/verify.js";
 import { computeResultSha256 } from "../../src/baseline.js";
-import type { ScanResult } from "../../src/model.js";
-import { documentHashValid } from "../../src/harness/util.js";
-import { cleanup, gitAvailable, gitInit, hooksWith, markerScanner, tempRepo, writeFiles } from "./helpers.js";
+import type { PackageRef, ScanResult } from "../../src/model.js";
+import { documentHashValid, git } from "../../src/harness/util.js";
+import { cleanup, gitAvailable, gitInit, hooksWith, markerScanner, stubSca, tempRepo, writeFiles } from "./helpers.js";
 
 const BASELINE = ".blackfortress/baseline.json";
 
@@ -265,4 +266,73 @@ test("strictestSeverity and weakenedCoverage", () => {
   assert.deepEqual(weakenedCoverage(JSON.stringify({ scanners: { disable: ["sast"] } }), { scanners: { disable: ["sast"] }, exclude: [] }), []);
   const w = weakenedCoverage(null, { scanners: { disable: ["secrets"] }, exclude: ["src/**"] });
   assert.equal(w.length, 2);
+});
+
+test("evidenceRoot keeps the evidence elsewhere; a failing setup step rejects before any command runs", async () => {
+  const root = tempRepo({ "src/app.js": "run(VULN-EVAL);\n", ".blackfortress.json": JSON.stringify({ verify: { commands: ['node -e "process.exit(0)"'] } }) });
+  const keep = tempRepo();
+  try {
+    const pin = await takeBaseline(root);
+    writeFiles(root, { "src/app.js": "fine();\n" });
+    const opts = { root, evidenceRoot: keep, baseline: BASELINE, baselineSha256: pin, runCommands: true, scanHooks: hooksWith([markerScanner()]) };
+    const bad = await verifyFix({ ...opts, beforeCommands: async () => "install failed" });
+    assert.equal(bad.verdict, "rejected");
+    assert.deepEqual(bad.commands, []);
+    assert.ok(bad.reasons.some((r) => r.includes("install failed")));
+    const order: string[] = [];
+    const ok = await verifyFix({ ...opts, beforeCommands: async () => (order.push("setup"), null) });
+    assert.equal(ok.verdict, "verified", ok.reasons.join("; "));
+    assert.deepEqual(order, ["setup"]);
+    assert.equal(ok.commands.length, 1);
+    assert.ok(existsSync(join(keep, ".blackfortress", "evidence", "2.json")));
+    assert.equal(existsSync(join(root, ".blackfortress", "evidence")), false);
+  } finally {
+    cleanup(root);
+    cleanup(keep);
+  }
+});
+
+test("git reads run no clean filter that the repository configures", { skip: !gitAvailable() || process.platform === "win32" }, () => {
+  const root = tempRepo({ "a.txt": "one\n", ".gitattributes": "*.txt filter=evil\n" });
+  try {
+    gitInit(root);
+    const marker = join(root, "ran");
+    const evil = join(root, "evil.sh");
+    writeFileSync(evil, `#!/bin/sh\ntouch "${marker}"\ncat\n`);
+    chmodSync(evil, 0o755);
+    execFileSync("git", ["config", "filter.evil.clean", evil], { cwd: root });
+    writeFileSync(join(root, "a.txt"), "two\n");
+    assert.match(git(root, ["diff", "--name-only", "HEAD"]) ?? "", /a\.txt/);
+    assert.match(git(root, ["diff", "HEAD"]) ?? "", /two/);
+    assert.equal(existsSync(marker), false);
+  } finally {
+    cleanup(root);
+  }
+});
+
+const twoLine = (versions: [string, string?][]): PackageRef => ({ ecosystem: "npm", name: "two-line", version: versions[0]![0], manifest: "package-lock.json", affected: versions.map(([version, targetVersion]) => ({ version, ...(targetVersion ? { targetVersion } : {}) })) });
+
+test("a known finding that now covers more installed versions is rejected; one that only moved is noted", async () => {
+  const root = tempRepo({ "package-lock.json": "{}\n", "a.js": "x(VULN-AAA);\n" });
+  const id = "GHSA-test-test-test";
+  const state = { packages: [] as PackageRef[], advisories: [{ id, pkg: twoLine([["1.0.0"]]) }] };
+  try {
+    const hooks = () => hooksWith([markerScanner(), stubSca(state)]);
+    const before = await runScan(root, {}, hooks());
+    const baseline = join(tempRepo(), "baseline.json");
+    writeFileSync(baseline, JSON.stringify(before));
+    const targets = before.findings.filter((f) => f.kind === "code").map((f) => f.fingerprint);
+    writeFiles(root, { "a.js": "fine();\n" });
+    const verify = () => verifyFix({ root, baseline, baselineSha256: before.resultSha256, targets, scanHooks: hooks() });
+    state.advisories[0]!.pkg = twoLine([["1.0.0"], ["2.0.0"]]);
+    const more = await verify();
+    assert.equal(more.verdict, "rejected");
+    assert.match(more.reasons.join(), /new vulnerable version: GHSA-test-test-test \(high\) in two-line 1\.0\.0, 2\.0\.0 at package-lock\.json now also covers two-line 2\.0\.0/);
+    state.advisories[0]!.pkg = twoLine([["1.0.1"]]);
+    const moved = await verify();
+    assert.equal(moved.verdict, "verified", moved.reasons.join());
+    assert.ok(moved.notes.some((n) => n.includes("now installed at 1.0.1 instead of 1.0.0")), moved.notes.join());
+  } finally {
+    cleanup(root);
+  }
 });

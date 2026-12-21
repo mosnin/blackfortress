@@ -14,6 +14,25 @@ export interface NearCondition {
   after: number;
 }
 
+/** What `adjust` and `excludeWhen` see of a match. */
+export interface MatchContext {
+  /** Comment-stripped code from the match to the end of the line, plus `continuation` lines. */
+  tail: string;
+  /** Comment-stripped code of the ten lines before and after the match, and its own line. */
+  around: string;
+  /** The whole file. */
+  text: string;
+  path: string;
+}
+
+export interface Adjustment {
+  severity?: Severity;
+  /** Replaces the rule's base confidence. */
+  confidence?: number;
+  /** Appended to the description: why the rating differs from the rule's. */
+  note?: string;
+}
+
 export interface CodeRule {
   id: string;
   title: string;
@@ -35,6 +54,10 @@ export interface CodeRule {
    */
   requires?: RegExp[];
   excludes?: RegExp[];
+  /** For safe forms a regular expression cannot recognise. */
+  excludeWhen?: (m: MatchContext) => boolean;
+  /** Lowers (never hides) a match whose context makes it less likely or less serious. */
+  adjust?: (m: MatchContext) => Adjustment | null;
   continuation?: number;
   /** Must match the whole comment-stripped trigger line. */
   lineRequires?: RegExp;

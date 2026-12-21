@@ -2,26 +2,29 @@
 // Copyright (c) 2026 mosnin
 //
 // The software composition analysis scanner: lockfiles in, one dependency
-// finding per (package, advisory) out, each with the smallest upgrade that
-// clears every advisory on that package.
+// finding per (package, advisory) out. A finding lists every installed version
+// of the package the advisory hits, each with the smallest upgrade that
+// clears every advisory on it that its release line has a fix for.
 
-import type { Finding, PackageRef, ScanContext, Scanner, ScannerOutput, ScanInputs } from "../model.js";
+import { affectedVersions, type AffectedVersion, type Finding, type FixSuggestion, type PackageRef, type ScanContext, type Scanner, type ScannerOutput, type ScanInputs } from "../model.js";
 import { fingerprint } from "../fingerprint.js";
 import { parseLockfiles } from "./lockfiles.js";
 import { OsvClient, type OsvClientOptions, type OsvVuln, type VulnLookup } from "./osv.js";
 import { decideSeverity } from "./cvss.js";
-import { computeFix, managerFor } from "./fix.js";
-import { compareVersions } from "./version.js";
+import { combinedFix, computeFix, describeFixed, describeInstalled, managerFor, type PackageManager } from "./fix.js";
+import { compareVersions, sameLine } from "./version.js";
 
 export { parseLockfiles, lockfileKind, normalizePyPIName } from "./lockfiles.js";
 export { OsvClient, isRestrictedRecord } from "./osv.js";
 export type { OsvVuln, OsvClientOptions, VulnLookup } from "./osv.js";
 export { cvss3BaseScore, cvss2BaseScore, decideSeverity, severityFromScore } from "./cvss.js";
-export { computeFix, smallestFix, isAffected, upgradeCommands } from "./fix.js";
+export { combinedFix, computeFix, smallestFix, isAffected, upgradeCommands } from "./fix.js";
 export { compareVersions } from "./version.js";
 
 const MAX_DESCRIPTION = 4000;
 const CONCURRENCY = 8;
+/** Ecosystems whose default ranges treat a major (or a 0.x minor) as breaking. */
+const LINE_ECOSYSTEMS: ReadonlySet<string> = new Set(["npm", "crates.io"]);
 
 /** Options a caller may pass for tests or embedding; the scanner itself uses ctx.options. */
 export function createScaScanner(clientOptions: Partial<OsvClientOptions> = {}): Scanner {
@@ -104,7 +107,7 @@ export async function runSca(ctx: ScanContext, clientOptions: Partial<OsvClientO
   let unknownRecords = 0;
   for (const occurrences of groups.values()) {
     occurrences.sort((a, b) => compareVersions(a.ecosystem, a.version, b.version));
-    const byAdvisory = new Map<string, { id: string; rec: OsvVuln | null; versions: PackageRef[] }>();
+    const byAdvisory = new Map<string, AdvisoryHits>();
     for (const p of occurrences) {
       for (const id of idsFor.get(`${p.ecosystem}\u0000${p.name}\u0000${p.version}`) ?? []) {
         const look = records.get(id);
@@ -117,16 +120,34 @@ export async function runSca(ctx: ScanContext, clientOptions: Partial<OsvClientO
     }
     // Records that could not be fetched still produce a low-detail finding.
     const usable = [...byAdvisory.values()];
-    // A fix target per installed version, using every advisory on that version.
-    const fixes = new Map(
-      occurrences.map((p) => {
-        const advs = usable.filter((e) => e.versions.includes(p)).map((e) => e.rec ?? { id: e.id });
-        return [p, computeFix(p, advs, managerOf(p.manifest))] as const;
-      }),
-    );
+    // The fix for one advisory on one installed version: the smallest upgrade
+    // that clears every advisory on that version. When that leaves the
+    // installed release line only because of other advisories, the ones fixed
+    // on the line get the smallest upgrade that clears all of those. When one
+    // of the others has no fix at all, fall back to the smallest upgrade that
+    // clears this one, so a published fix is never reported as missing.
+    const targets = new Map<PackageRef, { all: FixSuggestion; onLine: FixSuggestion | null; here: Set<AdvisoryHits> }>();
+    const fixFor: FixLookup = (p, e) => {
+      let t = targets.get(p);
+      if (!t) {
+        const hits = usable.filter((x) => x.versions.includes(p));
+        const fix = (list: AdvisoryHits[]): FixSuggestion => computeFix(p, list.map((x) => x.rec ?? { id: x.id }), managerOf(p.manifest));
+        const stays = (f: FixSuggestion): boolean => f.targetVersion !== undefined && sameLine(p.version, f.targetVersion);
+        const all = fix(hits);
+        t = { all, onLine: null, here: new Set() };
+        if (LINE_ECOSYSTEMS.has(p.ecosystem) && !stays(all)) {
+          const here = hits.filter((x) => x.rec && stays(fix([x])));
+          const onLine = here.length > 0 ? fix(here) : null;
+          if (onLine && stays(onLine)) t = { all, onLine, here: new Set(here) };
+        }
+        targets.set(p, t);
+      }
+      if (t.onLine && t.here.has(e)) return t.onLine;
+      return t.all.targetVersion !== undefined || !e.rec ? t.all : computeFix(p, [e.rec], managerOf(p.manifest));
+    };
     for (const e of usable) {
       if (!e.rec) unknownRecords++;
-      findings.push(makeFinding(e.id, e.rec, e.versions, fixes));
+      findings.push(makeFinding(e, fixFor, managerOf(e.versions[0]!.manifest)));
     }
   }
 
@@ -154,8 +175,24 @@ function advisorySource(client: OsvClient, offline: boolean): ScanInputs["adviso
   return offline ? "offline" : "network";
 }
 
-function makeFinding(id: string, rec: OsvVuln | null, versions: PackageRef[], fixes: Map<PackageRef, ReturnType<typeof computeFix>>): Finding {
-  const pkg = versions[0]!;
+/** One advisory and every installed version it hits in one manifest, lowest first. */
+interface AdvisoryHits {
+  id: string;
+  rec: OsvVuln | null;
+  versions: PackageRef[];
+}
+
+type FixLookup = (p: PackageRef, e: AdvisoryHits) => FixSuggestion;
+
+function makeFinding(e: AdvisoryHits, fixFor: FixLookup, manager: PackageManager | undefined): Finding {
+  const { id, rec, versions } = e;
+  const affected = versions.map((v): AffectedVersion => {
+    const [entry] = affectedVersions(v);
+    const target = fixFor(v, e).targetVersion;
+    return target === undefined ? entry! : { ...entry!, targetVersion: target };
+  });
+  // A copy: the package inventory shares the original object.
+  const pkg: PackageRef = { ...versions[0]!, affected };
   const aliases = rec?.aliases ?? [];
   const ghsa = id.startsWith("GHSA-") ? id : aliases.find((a) => a.startsWith("GHSA-"));
   const ruleId = ghsa ?? id;
@@ -166,18 +203,11 @@ function makeFinding(id: string, rec: OsvVuln | null, versions: PackageRef[], fi
   const cwe = Array.isArray(cweRaw) ? cweRaw.filter((c): c is string => typeof c === "string") : [];
   const summary = rec?.summary?.trim() || (rec?.details ?? "").trim().split(/\r?\n/)[0]?.slice(0, 200) || (rec ? id : `${id} (advisory details unavailable offline)`);
   const versionList = versions.map((v) => v.version);
-  // The fix that clears this advisory on every installed version: the highest per-version target.
-  let fix = fixes.get(pkg)!;
-  for (const v of versions.slice(1)) {
-    const f = fixes.get(v)!;
-    if (!f.targetVersion || !fix.targetVersion) {
-      if (!f.targetVersion) fix = f;
-    } else if (compareVersions(v.ecosystem, f.targetVersion, fix.targetVersion) > 0) fix = f;
-  }
+  const fix = versions.length === 1 ? fixFor(versions[0]!, e) : combinedFix(pkg, manager);
   const descParts = [
     (rec?.details ?? rec?.summary ?? "").trim().slice(0, MAX_DESCRIPTION),
-    `Installed: ${pkg.name} ${versionList.join(", ")} in ${pkg.manifest}${pkg.direct === true ? " (direct)" : pkg.direct === false ? " (transitive)" : ""}.`,
-    fix.targetVersion ? `Fixed in ${fix.targetVersion}.` : "No fixed version published.",
+    describeInstalled(pkg),
+    describeFixed(pkg),
     `Advisory: ${id}${aliases.length ? " (" + aliases.join(", ") + ")" : ""}. Severity basis: ${sev.basis}.`,
   ].filter(Boolean);
   const f: Finding = {

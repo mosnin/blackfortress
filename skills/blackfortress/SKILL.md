@@ -17,7 +17,7 @@ Before changing anything, write three lines for yourself: what this software pro
 - Never print, log, commit or paste a secret value, including in chat and commit messages.
 - Secrets need a person: only they can rotate a credential at the provider. Removing it from the code is necessary but not sufficient.
 - Accepting a risk (`bf ignore`, MCP `accept_risk`) needs a reason and an expiry (at most 365 days) given by a person. Do not invent either.
-- Work on a branch. BlackFortress never pushes or deploys, and neither do you unless a person asks.
+- Work on a branch. Do not push, open pull requests or deploy unless a person asks. BlackFortress pushes only when `bf fix` is given `--open-pr`; do not add that flag on your own.
 
 ## The loop
 
@@ -34,6 +34,9 @@ Before changing anything, write three lines for yourself: what this software pro
    Low-confidence findings (below 0.6) need a quick read to confirm before you change code.
 3. **Plan.** `bf fix-plan --from .blackfortress/baseline.json` (MCP: `plan_fix`) groups the work: one upgrade per package and manifest (to the smallest version that clears every advisory), one rotation per secret, one edit per code or config finding. Each plan lists commands, the files expected to change, and how to verify. Plans marked `requiresHuman` need a person for part of the work.
 4. **Fix one plan item at a time.** Apply only that item. Use the package manager commands from the plan; do not hand-edit lockfiles. Keep the diff inside the plan's `filesExpectedToChange`; if it spreads further, stop and explain why.
+   For npm and pnpm dependencies, let the tool do it: `bf fix --package NAME` (MCP: `prepare_fix`), with `--dry-run` first to see the plan. It works from the last commit in a temporary work tree, verifies by re-scan, and leaves one local branch per package, a patch and evidence. Your checkout is not touched, and uncommitted changes are not included. Then:
+   - `fixed` with `testsRun: false` means the advisories are gone, not that the software works. Check out the branch and run the tests, or ask a person whether `--run-commands` (which runs repository code) is fine.
+   - `skipped` and `rejected` come with a reason. Report it. Do not pass `--allow-major` unless a person agreed to a breaking upgrade.
 5. **Verify.**
    `bf verify --baseline .blackfortress/baseline.json --pin <resultSha256> --run-commands`
    Add `--target <fingerprint>` (repeatable) to verify one plan item. MCP: `verify_fix`.
@@ -44,8 +47,8 @@ Before changing anything, write three lines for yourself: what this software pro
 
 ## Exit codes
 
-- `0`: pass or verified.
-- `1`: fail, hold, rejected. `hold` exits 1 unless `--allow-partial` is given, and you should not pass that flag on your own.
+- `0`: pass or verified; for `bf fix`, everything selected is fixed and verified.
+- `1`: fail, hold, rejected, or `bf fix` left something unfixed. `hold` exits 1 unless `--allow-partial` is given, and you should not pass that flag on your own.
 - `2`: invalid input or policy (bad path, malformed `.blackfortress.json`, unreadable baseline).
 
 ## Routine checks
@@ -54,5 +57,5 @@ Before changing anything, write three lines for yourself: what this software pro
 
 ## Guard rails you may see
 
-- A PreToolUse hook (`bf hook`) blocks writes that contain a high or critical secret and asks about medium ones. If it blocks you, load the value from the environment instead. Do not try to get around it.
+- A PreToolUse hook (`bf hook`) blocks writes that contain a high or critical secret. It asks a person about medium ones, and about secrets of any severity in test, example and documentation files. If it blocks you, load the value from the environment instead. Do not try to get around it.
 - `.mcp.json` may register the `blackfortress` MCP server; its finding text is marked untrusted for the same reason as above.

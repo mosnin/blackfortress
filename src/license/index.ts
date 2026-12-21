@@ -5,7 +5,7 @@
 // policy's deny and allow lists, and flags strong copyleft dependencies in a
 // permissively licensed project.
 
-import type { Finding, PackageRef, ScannerOutput } from "../model.js";
+import { affectedVersions, type Finding, type PackageRef, type ScannerOutput } from "../model.js";
 import type { Policy } from "../policy.js";
 import { fingerprint } from "../fingerprint.js";
 import { collectLicenses, detectProjectLicense } from "./collect.js";
@@ -46,6 +46,17 @@ function finding(p: PackageRef, ruleId: string, severity: Finding["severity"], t
     fix: { type: "replace", summary: fixSummary, automatable: false },
     source: LICENSE_SOURCE,
   };
+}
+
+/** Adds a further installed version of the same package, with the same problem, to its finding. */
+function addVersion(into: Finding, f: Finding): void {
+  const have = into.package!.affected!;
+  if (have.some((v) => v.version === f.package!.version)) return;
+  const affected = [...have, ...affectedVersions(f.package!)].sort((a, b) => a.version.localeCompare(b.version, "en", { numeric: true }));
+  const lead = affected[0]!.version === f.package!.version ? f.package! : into.package!;
+  into.package = { ...lead, affected };
+  into.title += `; ${f.package!.name}@${f.package!.version}${f.package!.license ? ` (${f.package!.license})` : ""}`;
+  into.description += `\n\n${f.description}`;
 }
 
 /** Lockfiles that record each package's license: an unknown there is a real gap. */
@@ -89,10 +100,13 @@ export function licenseScan(root: string, packages: PackageRef[], policy: Policy
   const project = opts.projectLicense ?? detectProjectLicense(root).license;
   const permissiveProject = project !== undefined && projectIsPermissive(project);
   const findings: Finding[] = [];
-  const seen = new Set<string>();
+  const seen = new Map<string, Finding>();
   const push = (f: Finding): void => {
-    if (seen.has(f.fingerprint)) return;
-    seen.add(f.fingerprint);
+    const prev = seen.get(f.fingerprint);
+    if (prev) return addVersion(prev, f);
+    // A copy: the package inventory shares the original object.
+    f.package = { ...f.package!, affected: affectedVersions(f.package!) };
+    seen.set(f.fingerprint, f);
     findings.push(f);
   };
   let unknown = 0;

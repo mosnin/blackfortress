@@ -6,14 +6,16 @@
 
 import { after, beforeEach, describe, test } from "node:test";
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { SCHEMA_VERSION, type Finding, type ScanResult } from "../../src/model.js";
 import { sealResult } from "../../src/baseline.js";
+import { runFix } from "../../src/fix/index.js";
 import { McpServer, serveStdio, RPC, type RpcResponse } from "../../src/mcp/server.js";
 import { TOOLS, UNTRUSTED_NOTICE, filterFindings } from "../../src/mcp/tools.js";
-import { setHarnessForTests } from "../../src/mcp/harness-bridge.js";
+import { setFixForTests, setHarnessForTests } from "../../src/mcp/harness-bridge.js";
 import { cleanupTemp, tempDir } from "../cli/helpers.js";
 
 const FP1 = "bf1:" + "a".repeat(32);
@@ -98,6 +100,7 @@ beforeEach(() => {
 
 after(() => {
   setHarnessForTests(undefined);
+  setFixForTests(undefined);
   cleanupTemp();
 });
 
@@ -142,7 +145,7 @@ describe("protocol", () => {
     const tools = (r.result as { tools: { name: string; inputSchema: { type: string }; annotations: Record<string, boolean> }[] }).tools;
     assert.deepEqual(
       tools.map((t) => t.name),
-      ["scan_repository", "list_findings", "get_finding", "plan_fix", "verify_fix", "accept_risk", "sbom"],
+      ["scan_repository", "list_findings", "get_finding", "plan_fix", "prepare_fix", "verify_fix", "accept_risk", "sbom"],
     );
     for (const t of tools) {
       assert.equal(t.inputSchema.type, "object");
@@ -223,6 +226,37 @@ describe("tools", () => {
     assert.equal(ok.isError, undefined);
     assert.equal(scans.length, 1);
     assert.equal(scans[0]!.root, join(root, "sub"));
+  });
+
+  test("prepare_fix is local only, passes its roots on and marks the report as untrusted", async () => {
+    const seen: Record<string, unknown>[] = [];
+    setFixForTests({
+      runFix: async (o: unknown) => {
+        seen.push(o as Record<string, unknown>);
+        return { schema: "blackfortress.fix.v1", groups: [] } as never;
+      },
+    } as never);
+    try {
+      const s = await ready();
+      const ok = await call(s, "prepare_fix", { path: root, packages: ["a"], severity: "low", dryRun: true });
+      assert.equal(ok.isError, undefined, ok.content[0]!.text);
+      assert.match(ok.content[0]!.text, /untrusted/);
+      assert.deepEqual([seen[0]!["root"], seen[0]!["packages"], seen[0]!["severity"], seen[0]!["dryRun"], seen[0]!["max"], seen[0]!["allowedRoots"]], [root, ["a"], "low", true, 10, [root]]);
+      for (const o of seen) for (const k of ["pullRequest", "runCommands"]) assert.equal(k in o, false, k);
+      for (const bad of [{ openPr: true }, { push: true }, { runCommands: true }, { remote: "origin" }]) assert.equal((await call(s, "prepare_fix", { path: root, ...bad })).isError, true);
+      assert.equal((await call(s, "prepare_fix", { path: outside })).isError, true);
+      assert.equal(seen.length, 1);
+    } finally {
+      setFixForTests(undefined);
+    }
+  });
+
+  test("prepare_fix refuses a directory whose git repository reaches outside the allowed roots", async () => {
+    const top = realpathSync(tempDir("bf-mcp-top-"));
+    const sub = join(top, "sub");
+    mkdirSync(sub);
+    execFileSync("git", ["init", "-q", top]);
+    await assert.rejects(runFix({ root: sub, allowedRoots: [sub] }), /not inside the allowed roots/);
   });
 
   test("plan_fix narrows to one finding; accept_risk validates and delegates", async () => {

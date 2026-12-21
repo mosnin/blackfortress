@@ -3,7 +3,7 @@
 //
 // The configuration scanner: routes each file to the checks for its type.
 
-import type { Finding, ScanContext, Scanner, ScannerOutput, SourceFile } from "../model.js";
+import { SEVERITY_ORDER, type Finding, type ScanContext, type Scanner, type ScannerOutput, type SourceFile } from "../model.js";
 import type { Hit } from "./rule.js";
 import { toFinding } from "./rule.js";
 import { checkDockerfile, isDockerfilePath } from "./dockerfile.js";
@@ -54,15 +54,21 @@ export function checkConfigFile(path: string, text: string): Finding[] {
       hits = checkKubernetes(text);
       break;
   }
-  const seen = new Set<string>();
-  const out: Finding[] = [];
+  const seen = new Map<string, Finding>();
   for (const h of hits) {
     const f = toFinding(path, h);
-    if (seen.has(f.fingerprint)) continue;
-    seen.add(f.fingerprint);
-    out.push(f);
+    const first = seen.get(f.fingerprint);
+    if (!first) {
+      seen.set(f.fingerprint, f);
+      continue;
+    }
+    // The same problem again: one finding, every line. The worst rating counts.
+    if (SEVERITY_ORDER[f.severity] > SEVERITY_ORDER[first.severity]) first.severity = f.severity;
+    const others = first.otherLocations ?? [];
+    if ([first.location!, ...others].some((l) => l.startLine === h.line)) continue;
+    first.otherLocations = [...others, { path, startLine: h.line }];
   }
-  return out;
+  return [...seen.values()];
 }
 
 export const configScanner: Scanner = {

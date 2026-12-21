@@ -11,9 +11,9 @@ import { scanCode } from "./engine.js";
 export { scanCode, scanCodeAs, SAST_SOURCE, MAX_LINE_LENGTH } from "./engine.js";
 export { CODE_RULES } from "./rules.js";
 export { detectLanguage, type SastLanguage } from "./language.js";
-export type { CodeRule, NearCondition } from "./rule.js";
+export type { Adjustment, CodeRule, MatchContext, NearCondition } from "./rule.js";
 
-export const SAST_VERSION = "0.1.0";
+export const SAST_VERSION = "0.2.0";
 
 export const sastScanner: Scanner = {
   id: "sast",

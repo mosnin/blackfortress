@@ -25,6 +25,7 @@
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "npm run build && node --test --test-reporter=spec \"dist-test/**/*.test.js\"",
     "pretest": "tsc -p tsconfig.test.json",
+    "bench": "node scripts/bench.mjs",
     "lint:provenance": "node scripts/provenance-check.mjs",
     "selfscan": "node dist/cli.js scan . --fail-on high --format markdown --no-save",
     "selfscan:offline": "node dist/cli.js scan . --no-network --fail-on high --allow-partial --format markdown --no-save"

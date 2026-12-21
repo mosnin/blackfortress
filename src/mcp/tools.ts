@@ -10,7 +10,7 @@ import { SEVERITY_ORDER } from "../model.js";
 import { toCycloneDx, toJsonForAgents } from "../report/index.js";
 import type { AgentFinding } from "../report/index.js";
 import { buildIgnoreRule } from "./accept.js";
-import { loadHarness, type HarnessApi } from "./harness-bridge.js";
+import { loadFix, loadHarness, type HarnessApi } from "./harness-bridge.js";
 import { lastScanPath, loadLastScan, saveLastScan } from "./lastscan.js";
 import { resolveAllowedDir } from "./roots.js";
 import type { JsonSchema } from "./schema.js";
@@ -321,6 +321,43 @@ const verifyFixTool: ToolDef = {
   },
 };
 
+const prepareFix: ToolDef = {
+  name: "prepare_fix",
+  title: "Prepare a dependency fix",
+  description:
+    "Fixes vulnerable npm and pnpm dependencies on a new local branch per package: updates manifests and the lockfile in a temporary git work tree made from HEAD, re-scans to verify, commits to blackfortress/fix-<package>-<hash> and writes a patch and evidence under .blackfortress/. The checkout and index are not touched, uncommitted changes are not included, lifecycle scripts do not run, and nothing is pushed. Tests are not run: a verified result says the advisories are gone, not that the software still works.",
+  inputSchema: {
+    type: "object",
+    properties: {
+      path: pathProp("Repository directory. The git repository that holds it must also be inside an allowed root."),
+      fingerprints: { type: "array", items: { type: "string", pattern: FP_PATTERN }, maxItems: 100, description: "Fix the packages these findings are about." },
+      packages: { type: "array", items: { type: "string", minLength: 1, maxLength: 214 }, maxItems: 100, description: "Fix these packages by name." },
+      severity: { type: "string", enum: SEVERITIES, description: "Minimum severity that selects a package. Defaults to the policy's failOn, or everything when fingerprints or packages are given." },
+      max: { type: "integer", minimum: 1, maximum: 100, description: "Attempt at most this many packages, most severe first. Default 10." },
+      allowMajor: { type: "boolean", description: "Allow upgrades across a breaking release line. Only when a person asked for it." },
+      dryRun: { type: "boolean", description: "Return the plan and create nothing." },
+      offline: { type: "boolean", description: "Use only cached advisories and cached package metadata." },
+    },
+    required: ["path"],
+    additionalProperties: false,
+  },
+  annotations: { title: "Prepare a dependency fix", readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+  async handler(args, ctx) {
+    const root = rootFor(ctx, str(args, "path"));
+    const { runFix } = await loadFix();
+    const opts: Parameters<typeof runFix>[0] = { root, allowedRoots: ctx.roots, log: ctx.log, max: typeof args["max"] === "number" ? args["max"] : 10 };
+    if (Array.isArray(args["fingerprints"])) opts.fingerprints = args["fingerprints"] as string[];
+    if (Array.isArray(args["packages"])) opts.packages = args["packages"] as string[];
+    const severity = str(args, "severity");
+    if (severity) opts.severity = severity as Severity;
+    if (args["allowMajor"] === true) opts.allowMajor = true;
+    if (args["dryRun"] === true) opts.dryRun = true;
+    if (args["offline"] === true) opts.scanOptions = { offline: true };
+    const report = await runFix(opts);
+    return okResult({ root, untrusted: { report } });
+  },
+};
+
 const acceptRisk: ToolDef = {
   name: "accept_risk",
   title: "Accept a risk",
@@ -376,7 +413,7 @@ const sbom: ToolDef = {
   },
 };
 
-export const TOOLS: readonly ToolDef[] = [scanRepository, listFindings, getFinding, planFix, verifyFixTool, acceptRisk, sbom];
+export const TOOLS: readonly ToolDef[] = [scanRepository, listFindings, getFinding, planFix, prepareFix, verifyFixTool, acceptRisk, sbom];
 
 /** The tools/list entry for a tool. */
 export function describeTool(t: ToolDef): Record<string, unknown> {

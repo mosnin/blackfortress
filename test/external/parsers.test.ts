@@ -22,12 +22,12 @@ test("osv-scanner sample: one finding per group, GHSA preferred", () => {
   const [jinja1, jinja2, go] = findings;
   assert.equal(jinja1!.kind, "dependency");
   assert.equal(jinja1!.source, "osv-scanner");
-  assert.deepEqual(jinja1!.package, { ecosystem: "PyPI", name: "Jinja2", version: "2.11.2", manifest: "services/api/requirements.txt" });
+  assert.deepEqual(jinja1!.package, { ecosystem: "PyPI", name: "Jinja2", version: "2.11.2", manifest: "services/api/requirements.txt", affected: [{ version: "2.11.2", targetVersion: "3.1.3" }] });
   assert.equal(jinja1!.severity, "medium");
   assert.deepEqual(jinja1!.cvss, { version: "3.1", vector: "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:L", score: 5.3 });
   assert.deepEqual(jinja1!.cwe, ["CWE-400"]);
   assert.deepEqual(jinja1!.references, ["CVE-2020-28493", "CWE-400", "PYSEC-2021-66"]);
-  assert.equal(jinja1!.title, "Jinja2: Regular Expression Denial of Service in Jinja2");
+  assert.equal(jinja1!.title, "Jinja2@2.11.2: Regular Expression Denial of Service in Jinja2");
   // The package-level target resolves both advisories.
   assert.equal(jinja1!.fix!.targetVersion, "3.1.3");
   assert.deepEqual(jinja1!.fix!.commands, ['pip install "Jinja2>=3.1.3"']);

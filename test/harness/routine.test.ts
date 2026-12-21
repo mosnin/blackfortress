@@ -71,6 +71,38 @@ test("routine: a finding that vanishes from a partial scan is unconfirmed, not f
   }
 });
 
+test("routine: an unconfirmed finding stays open until a full run confirms or finds it", async () => {
+  const root = tempRepo({ "a.js": "x(VULN-AAA);\n" });
+  const clock = steppingClock();
+  let status: "ran" | "partial" = "ran";
+  const run = () => runRoutine({ root, now: clock, scanHooks: hooksWith([markerScanner(() => status)], clock) });
+  const ids = (list: { ruleId: string }[]): string[] => list.map((f) => f.ruleId);
+  try {
+    await run();
+    // Two outages in a row: still unconfirmed, not forgotten after the first.
+    writeFiles(root, { "a.js": "fine();\n" });
+    status = "partial";
+    for (let i = 0; i < 2; i++) assert.deepEqual(ids((await run()).unconfirmed), ["BF-TEST-AAA"]);
+    // It was there all along: known, not new, and no newly published advisory.
+    writeFiles(root, { "a.js": "x(VULN-AAA);\n" });
+    status = "ran";
+    const back = await run();
+    assert.deepEqual([back.added, back.regressed, back.newAdvisories, back.unconfirmed], [[], [], [], []]);
+    assert.equal(back.unchanged, 1);
+    assert.deepEqual(back.scan.findings.map((f) => f.status), ["existing"]);
+    // Gone in an outage and confirmed gone by the next full run: fixed.
+    writeFiles(root, { "a.js": "fine();\n" });
+    status = "partial";
+    await run();
+    status = "ran";
+    const done = await run();
+    assert.deepEqual([ids(done.fixed), done.unconfirmed], [["BF-TEST-AAA"], []]);
+    assert.deepEqual(ids((await run()).fixed), []);
+  } finally {
+    cleanup(root);
+  }
+});
+
 test("routine: newly published advisories on unchanged packages", async () => {
   const root = tempRepo({ "package-lock.json": "{}\n" });
   const clock = steppingClock();
@@ -108,6 +140,27 @@ test("routine: a tampered history entry is skipped, not trusted", async () => {
     const r2 = await runRoutine({ root, now: clock, scanHooks: hooksWith([markerScanner()], clock) });
     assert.equal(r2.previousEntry, null);
     assert.ok(r2.notes.some((n) => n.includes("self-hash")));
+  } finally {
+    cleanup(root);
+  }
+});
+
+const twoLine = (versions: [string, string?][]): PackageRef => ({ ecosystem: "npm", name: "two-line", version: versions[0]![0], manifest: "package-lock.json", affected: versions.map(([version, targetVersion]) => ({ version, ...(targetVersion ? { targetVersion } : {}) })) });
+
+test("routine: a known finding on other installed versions is reported", async () => {
+  const root = tempRepo({ "package-lock.json": "{}\n" });
+  const clock = steppingClock();
+  const state = { packages: [] as PackageRef[], advisories: [{ id: "GHSA-test-test-test", pkg: twoLine([["1.0.0"], ["2.0.0"]]) }] };
+  const run = () => runRoutine({ root, now: clock, scanHooks: hooksWith([stubSca(state)], clock) });
+  try {
+    const first = await run();
+    assert.equal(first.added[0]!.package, "npm/two-line@1.0.0, 2.0.0");
+    assert.deepEqual(first.versionChanges, []);
+    state.advisories[0]!.pkg = twoLine([["2.0.0"], ["3.0.0"]]);
+    const r = await run();
+    assert.equal(r.unchanged, 1);
+    assert.deepEqual(r.versionChanges.map((c) => [c.introduced, c.resolved]), [[["3.0.0"], ["1.0.0"]]]);
+    assert.match(readFileSync(r.markdownPath, "utf8"), /## Known findings, other installed versions \(1\)[\s\S]*\| 3\.0\.0 \| 1\.0\.0 \|/);
   } finally {
     cleanup(root);
   }

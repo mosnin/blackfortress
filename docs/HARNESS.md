@@ -16,7 +16,7 @@ Only active findings are planned; suppressed ones are skipped. Plans are sorted 
 
 | Kind | Grouping | Contents | Automatable |
 |---|---|---|---|
-| `upgrade` | One per (manifest, ecosystem, package). Every advisory on that package in that manifest is folded in. | Target: the highest `fix.targetVersion` across the grouped advisories (compared with the ecosystem's version rules), so one upgrade clears all of them. Package manager commands, the working directory, and the files expected to change: the lockfile plus its sibling manifest when it exists (package.json, pyproject.toml, Cargo.toml, go.mod, Gemfile, composer.json, Pipfile). | Yes when every advisory has a fixed version and a command is known. |
+| `upgrade` | One per (manifest, ecosystem, package). Every advisory on that package in that manifest is folded in. | Target: the highest `fix.targetVersion` across the grouped advisories (compared with the ecosystem's version rules), so one upgrade clears all of them. When versions on several release lines are installed, each has its own target in `package.versions`. Package manager commands, the working directory, and the files expected to change: the lockfile plus its sibling manifest when it exists (package.json, pyproject.toml, Cargo.toml, go.mod, Gemfile, composer.json, Pipfile). | Yes when every advisory has a fixed version and a command is known. |
 | `rotate-secret` | One per secret finding. | Rotate at the provider (a person), remove from code, load from the environment or a secret manager, document the variable name, purge history with a rewrite tool, check access logs. | Never. `requiresHuman` is true. |
 | `edit` | One per code or configuration finding. | The rule's remediation, the location, and a reminder that ignores and `bf-ignore` comments are not fixes. | As the rule says (`fix.automatable`). |
 | `replace-license` | One per license finding. | Replace the dependency, or have a person change the license policy. | Never. |
@@ -24,9 +24,11 @@ Only active findings are planned; suppressed ones are skipped. Plans are sorted 
 
 Plans never contain snippets, so a secret cannot leak through a plan.
 
+For npm and pnpm dependencies, `bf fix` does the whole loop on its own: see [FIX.md](FIX.md).
+
 ## Fix verification (`verifyFix(opts)`)
 
-Inputs: `root`, `baseline` (path), optional `baselineSha256` (the pin), `targets` (fingerprints; default every active baseline finding at or above `failOn`), `failOn` (the strictest of this option, the working-tree policy, the policy committed at `baseRef` and the baseline; no single editable input can lower the bar), `runCommands`, `commandTimeoutMs` (default 10 minutes per command), `baseRef` (default `HEAD`).
+Inputs: `root`, `baseline` (path), optional `baselineSha256` (the pin), `targets` (fingerprints; default every active baseline finding at or above `failOn`), `failOn` (the strictest of this option, the working-tree policy, the policy committed at `baseRef` and the baseline; no single editable input can lower the bar), `runCommands`, `commandTimeoutMs` (default 10 minutes per command), `baseRef` (default `HEAD`), `evidenceRoot` (where the evidence is written, default `root`), `beforeCommands` (a setup step that runs after the security checks pass and before the verify commands; an error rejects). `bf fix` uses the last two to verify a temporary work tree.
 
 Checks, in order. Any **rejection** makes the verdict `rejected`; otherwise any **hold** makes it `hold`; otherwise `verified`.
 
@@ -39,6 +41,8 @@ Checks, in order. Any **rejection** makes the verdict `rejected`; otherwise any 
 | A target is absent, but its file still exists and is no longer scanned (new exclude, new `.gitignore` entry, padded past the size limit). | Reject: "hidden instead of fixed". |
 | A target is absent, but the scanner that finds it did not run fully. | Hold: unconfirmed. |
 | No new active finding at or above `failOn`. | Reject for each new one. |
+| New active findings below `failOn`. | Note for each, up to 20. |
+| A known finding covers vulnerable versions it did not cover before. | Reject when it is at or above `failOn` and more versions came than went; otherwise a note. |
 | A scanner that ran in the baseline is disabled in the policy now. | Reject. |
 | Coverage of any scanner is worse than in the baseline (ran > partial > skipped > failed). | Hold. |
 | No protected test file was deleted, compared with `baseRef` (`git diff --diff-filter=D`). | Reject per deleted file. |
@@ -90,8 +94,9 @@ Input: the Claude Code PreToolUse event (`tool_name`, `tool_input`).
 
 - `Write`: scans `content`. `Edit`: scans `new_string`. `MultiEdit`: scans each `edits[].new_string`. The file path is used for the rules' path heuristics.
 - Deny: a high or critical secret that is not inline-suppressed and has confidence of at least 0.5.
-- Ask: a medium match, or a high or critical one that is suppressed or low-confidence (for example in a test fixture).
-- Allow: nothing found, or any other tool.
+- Ask: a medium match, or a high or critical one that is suppressed or low-confidence. Provider tokens in test, example and documentation paths have low confidence, so they ask.
+- Ask as well: a match that a scan rates low only because of its path, such as a random `client_secret` in a test.
+- Allow: nothing found, any other tool, or a match that is low for another reason. That is a database URL with a local host or a made-up password; the reason is not shown.
 - The reason names the rule, the severity, the line and which part of the input; it never contains the value.
 - Fail closed: malformed JSON, a missing `tool_name`, or a write tool with missing or mistyped fields is denied. Malformed input that names another tool is allowed.
 - `toClaudeHookOutput()` maps `deny` and `ask` to `hookSpecificOutput.permissionDecision`. `allow` maps to `{}`, so the person's own permission prompts still apply.

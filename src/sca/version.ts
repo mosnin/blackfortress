@@ -92,6 +92,20 @@ export function parseSemver(v: string): Semver | null {
   return { major: Number(m[1]), minor: Number(m[2] ?? 0), patch: Number(m[3] ?? 0), pre };
 }
 
+/**
+ * The compatible release line of a version: its major, or for 0.x its minor,
+ * because the caret operator treats a 0.x minor as breaking. 0.0.x is one line.
+ */
+export function releaseLine(v: string): string {
+  const p = parseSemver(v);
+  if (!p) return v;
+  return p.major > 0 ? String(p.major) : `0.${p.minor}`;
+}
+
+export function sameLine(a: string, b: string): boolean {
+  return releaseLine(a) === releaseLine(b);
+}
+
 export function compareSemver(a: string, b: string): number {
   const pa = parseSemver(a);
   const pb = parseSemver(b);

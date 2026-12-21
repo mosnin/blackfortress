@@ -5,6 +5,7 @@
 // load it only when a harness command runs, so scanning never pays for it and
 // a problem in the harness cannot break `bf scan` or the MCP handshake.
 
+import type * as FixModule from "../fix/index.js";
 import type * as HarnessModule from "../harness/index.js";
 
 export type HarnessApi = Pick<typeof HarnessModule, "planFixes" | "verifyFix" | "runRoutine" | "installAgent" | "addIgnore" | "hookCheck">;
@@ -30,6 +31,26 @@ export async function loadHarness(): Promise<HarnessApi> {
   }
   cached = mod as unknown as HarnessApi;
   return cached;
+}
+
+export type FixApi = Pick<typeof FixModule, "runFix">;
+
+let cachedFix: FixApi | undefined;
+
+/** Loads ../fix/index.js once. */
+export async function loadFix(): Promise<FixApi> {
+  if (cachedFix) return cachedFix;
+  try {
+    cachedFix = await import("../fix/index.js");
+  } catch (e) {
+    throw new HarnessUnavailableError(`the fix module could not be loaded: ${(e as Error).message}`);
+  }
+  return cachedFix;
+}
+
+/** Test hook: replace (or clear) the fix implementation. */
+export function setFixForTests(api: FixApi | undefined): void {
+  cachedFix = api;
 }
 
 /** Test hook: replace (or clear) the harness implementation. */

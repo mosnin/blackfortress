@@ -16,6 +16,24 @@ export interface ScanDiff {
   unchanged: Finding[];
   /** In `after` only, but recorded as fixed in the supplied history. */
   regressed: Finding[];
+  /**
+   * Findings in both scans whose installed versions differ. A finding with a
+   * non-empty `resolved` is partly fixed, never fixed: it stays in
+   * `unchanged` until no installed version is affected. `introduced` lists
+   * vulnerable versions the baseline did not have. Findings from results that
+   * predate `package.affected` are left out, because what they covered is unknown.
+   */
+  versionChanges: VersionChange[];
+}
+
+export interface VersionChange {
+  fingerprint: string;
+  /** Affected versions in `before` only. */
+  resolved: string[];
+  /** Affected versions in `after` only. */
+  introduced: string[];
+  /** Affected versions in both. */
+  remaining: string[];
 }
 
 /**
@@ -27,7 +45,7 @@ export function compareScans(before: ScanResult, after: ScanResult, fixedHistory
   const beforeFps = new Set(before.findings.map((f) => f.fingerprint));
   const afterFps = new Set(after.findings.map((f) => f.fingerprint));
   const history = new Set(fixedHistory);
-  const diff: ScanDiff = { added: [], fixed: [], unchanged: [], regressed: [] };
+  const diff: ScanDiff = { added: [], fixed: [], unchanged: [], regressed: [], versionChanges: [] };
   const seen = new Set<string>();
   for (const f of after.findings) {
     if (seen.has(f.fingerprint)) continue;
@@ -42,7 +60,27 @@ export function compareScans(before: ScanResult, after: ScanResult, fixedHistory
     seenBefore.add(f.fingerprint);
     if (!afterFps.has(f.fingerprint)) diff.fixed.push(f);
   }
+  const old = affectedByFingerprint(before);
+  for (const [fp, now] of affectedByFingerprint(after)) {
+    const was = old.get(fp);
+    if (!was || !now) continue;
+    const resolved = [...was].filter((v) => !now.has(v));
+    const introduced = [...now].filter((v) => !was.has(v));
+    if (resolved.length || introduced.length) diff.versionChanges.push({ fingerprint: fp, resolved, introduced, remaining: [...now].filter((v) => was.has(v)) });
+  }
   return diff;
+}
+
+/** Affected versions per fingerprint, or null where any finding lacks the list. */
+function affectedByFingerprint(r: ScanResult): Map<string, Set<string> | null> {
+  const out = new Map<string, Set<string> | null>();
+  for (const f of r.findings) {
+    const list = f.package?.affected;
+    const prev = out.get(f.fingerprint);
+    if (!list || prev === null) out.set(f.fingerprint, null);
+    else out.set(f.fingerprint, new Set([...(prev ?? []), ...list.map((v) => v.version)]));
+  }
+  return out;
 }
 
 /**
