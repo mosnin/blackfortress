@@ -1,0 +1,4 @@
+// A small, harmless module used as a clean CLI fixture.
+export function pad(text, width) {
+  return String(text).padStart(width, " ");
+}

@@ -1,0 +1,129 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://blackfortress.invalid/schemas/events/finding.opened.json",
+  "title": "com.admetos.blackfortress.finding.opened data",
+  "description": "A finding that is active and was not active in the previous scan of the same repository and branch. No title, description, snippet or secret value: read those through get_finding, as untrusted output.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "finding",
+    "scan",
+    "repository",
+    "fingerprint",
+    "kind",
+    "severity",
+    "ruleId",
+    "automatable"
+  ],
+  "properties": {
+    "finding": {
+      "$ref": "#/$defs/findingUrn"
+    },
+    "scan": {
+      "$ref": "#/$defs/scanUrn"
+    },
+    "repository": {
+      "$ref": "#/$defs/repository"
+    },
+    "fingerprint": {
+      "$ref": "#/$defs/fingerprint"
+    },
+    "kind": {
+      "$ref": "#/$defs/kind"
+    },
+    "severity": {
+      "$ref": "#/$defs/severity"
+    },
+    "ruleId": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9._:-]{1,128}$"
+    },
+    "cwe": {
+      "type": "array",
+      "maxItems": 10,
+      "items": {
+        "type": "string",
+        "pattern": "^CWE-[0-9]{1,5}$"
+      }
+    },
+    "automatable": {
+      "type": "boolean",
+      "description": "True when an automated, verifiable fix exists."
+    },
+    "status": {
+      "enum": [
+        "new",
+        "regressed"
+      ]
+    }
+  },
+  "$defs": {
+    "repository": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "fullName"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[0-9]{1,20}$"
+        },
+        "fullName": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9-]{1,39}/[A-Za-z0-9._-]{1,100}$"
+        }
+      }
+    },
+    "commit": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{40}$"
+    },
+    "ref": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9._/-]{1,250}$"
+    },
+    "sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "scanUrn": {
+      "type": "string",
+      "maxLength": 256,
+      "pattern": "^urn:admetos:blackfortress:scan:[A-Za-z0-9._~-]{1,128}$"
+    },
+    "findingUrn": {
+      "type": "string",
+      "maxLength": 256,
+      "pattern": "^urn:admetos:blackfortress:finding:[A-Za-z0-9._~-]{1,128}$"
+    },
+    "fingerprint": {
+      "type": "string",
+      "pattern": "^bf1:[0-9a-f]{32}$"
+    },
+    "severity": {
+      "enum": [
+        "critical",
+        "high",
+        "medium",
+        "low",
+        "info"
+      ]
+    },
+    "kind": {
+      "enum": [
+        "dependency",
+        "secret",
+        "code",
+        "config",
+        "license",
+        "policy"
+      ]
+    },
+    "count": {
+      "type": "integer",
+      "minimum": 0
+    }
+  }
+}

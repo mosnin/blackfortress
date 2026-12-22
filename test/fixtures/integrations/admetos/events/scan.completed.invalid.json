@@ -1,0 +1,25 @@
+{
+  "scan": "urn:admetos:blackfortress:scan:scn_01example",
+  "repository": {
+    "id": "123456789",
+    "fullName": "example-org/example-app"
+  },
+  "ref": "refs/heads/main",
+  "commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "schemaVersion": "blackfortress.scan.v1",
+  "verdict": "unknown",
+  "failOn": "high",
+  "coverage": "full",
+  "active": 3,
+  "suppressed": 1,
+  "bySeverity": {
+    "critical": 0,
+    "high": 1,
+    "medium": 2,
+    "low": 0,
+    "info": 0
+  },
+  "resultSha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "inputSha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+  "trigger": "push"
+}

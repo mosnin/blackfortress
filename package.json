@@ -1,0 +1,37 @@
+{
+  "name": "blackfortress",
+  "version": "0.1.0",
+  "description": "Autonomous software security for agent-built code: dependency, secret, code, configuration and license scanning with verified fixes.",
+  "license": "MIT",
+  "type": "module",
+  "bin": {
+    "bf": "dist/cli.js"
+  },
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "files": [
+    "dist",
+    "skills",
+    "action.yml",
+    "LICENSE",
+    "NOTICE.md",
+    "THIRD_PARTY_NOTICES.md"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "npm run build && node --test --test-reporter=spec \"dist-test/**/*.test.js\"",
+    "pretest": "tsc -p tsconfig.test.json",
+    "bench": "node scripts/bench.mjs",
+    "lint:provenance": "node scripts/provenance-check.mjs",
+    "selfscan": "node dist/cli.js scan . --fail-on high --format markdown --no-save",
+    "selfscan:offline": "node dist/cli.js scan . --no-network --fail-on high --allow-partial --format markdown --no-save"
+  },
+  "devDependencies": {
+    "@types/node": "22.20.8",
+    "typescript": "7.1.2"
+  }
+}

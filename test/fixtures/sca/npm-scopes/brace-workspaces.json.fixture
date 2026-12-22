@@ -1,0 +1,47 @@
+{
+  "name": "brace",
+  "lockfileVersion": 3,
+  "requires": true,
+  "packages": {
+    "": {
+      "workspaces": [
+        "packages/{app,lib}"
+      ],
+      "devDependencies": {
+        "app": "*"
+      }
+    },
+    "node_modules/app": {
+      "resolved": "packages/app",
+      "link": true
+    },
+    "node_modules/lib": {
+      "resolved": "packages/lib",
+      "link": true
+    },
+    "node_modules/lodash": {
+      "version": "4.17.4",
+      "resolved": "https://registry.npmjs.org/lodash/-/lodash-4.17.4.tgz",
+      "integrity": "sha512-6X37Sq9KCpLSXEh8uM12AKYlviHPNNk4RxiGBn4cmKGJinbXBneWIV7iE/nXkM928O7ytHcHb6+X6Svl0f4hXg==",
+      "license": "MIT"
+    },
+    "node_modules/minimist": {
+      "version": "0.0.8",
+      "resolved": "https://registry.npmjs.org/minimist/-/minimist-0.0.8.tgz",
+      "integrity": "sha512-miQKw5Hv4NS1Psg2517mV4e4dYNaO3++hjAvLOAzKqZ61rH8NS1SK+vbfBWZ5PY/Me/bEWhUwqMghEW5Fb9T7Q==",
+      "license": "MIT"
+    },
+    "packages/app": {
+      "version": "1.0.0",
+      "dependencies": {
+        "lodash": "4.17.4"
+      }
+    },
+    "packages/lib": {
+      "version": "1.0.0",
+      "dependencies": {
+        "minimist": "0.0.8"
+      }
+    }
+  }
+}

@@ -1,0 +1,21 @@
+{
+  "lockfileVersion": 1,
+  "workspaces": {
+    "": {
+      "name": "bun-app",
+      "dependencies": {
+        "jsonwebtoken": "^8.5.1",
+      },
+      "devDependencies": {
+        "local-dev": "file:./local-dev",
+      },
+    },
+  },
+  "packages": {
+    // registry packages
+    "jsonwebtoken": ["jsonwebtoken@8.5.1", "", { "dependencies": { "jws": "^3.2.2" } }, "sha512-fakeintegrityPPPP=="],
+    "jws": ["jws@3.2.2", "", {}, "sha512-fakeintegrityQQQQ=="],
+    "jsonwebtoken/ms": ["ms@2.1.3", "", {}, "sha512-fakeintegrityRRRR=="],
+    "local-dev": ["local-dev@file:local-dev", {}],
+  }
+}

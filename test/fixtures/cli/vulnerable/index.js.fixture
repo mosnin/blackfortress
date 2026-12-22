@@ -1,0 +1,3 @@
+// Uses an old lodash release; the dependency is the problem, not this code.
+import _ from "lodash";
+export const merged = _.merge({}, { a: 1 });

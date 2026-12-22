@@ -1,0 +1,58 @@
+{
+  "version": "1.6.0",
+  "results": [
+    {
+      "check_id": "bf-local.js-eval-user-input",
+      "path": "src/handler.js",
+      "start": { "line": 12, "col": 5, "offset": 301 },
+      "end": { "line": 12, "col": 27, "offset": 323 },
+      "extra": {
+        "message": "User input flows into eval(). Use a parser instead.",
+        "severity": "ERROR",
+        "metadata": {
+          "cwe": ["CWE-95: Improper Neutralization of Directives in Dynamically Evaluated Code ('Eval Injection')"],
+          "confidence": "HIGH",
+          "category": "security",
+          "references": ["https://cwe.mitre.org/data/definitions/95.html"]
+        },
+        "lines": "    eval(req.query.code);",
+        "fingerprint": "requires login",
+        "is_ignored": false,
+        "engine_kind": "OSS"
+      }
+    },
+    {
+      "check_id": "bf-local.weak-hash",
+      "path": "./lib/crypto.py",
+      "start": { "line": 3, "col": 1, "offset": 40 },
+      "end": { "line": 3, "col": 20, "offset": 59 },
+      "extra": {
+        "message": "MD5 is not collision resistant.",
+        "severity": "WARNING",
+        "metadata": { "cwe": "CWE-328", "confidence": "MEDIUM" },
+        "lines": "requires login",
+        "fix": "hashlib.sha256(data)",
+        "is_ignored": false
+      }
+    },
+    {
+      "check_id": "bf-local.hardcoded-token",
+      "path": "config/settings.py",
+      "start": { "line": 7, "col": 1, "offset": 90 },
+      "end": { "line": 7, "col": 40, "offset": 129 },
+      "extra": {
+        "message": "Hard-coded API token.",
+        "severity": "INFO",
+        "metadata": { "category": "secrets", "cwe": ["CWE-798"] },
+        "lines": "API_TOKEN = \"FAKE_TOKEN_NOT_REAL_0000\"",
+        "is_ignored": false
+      }
+    }
+  ],
+  "errors": [
+    { "code": 3, "level": "warn", "type": "Syntax error", "message": "Syntax error at line vendor/min.js:1" },
+    { "code": 2, "level": "error", "type": "Rule parse error", "message": "Invalid rule bf-local.broken: missing pattern" }
+  ],
+  "paths": { "scanned": ["src/handler.js", "lib/crypto.py", "config/settings.py"] },
+  "skipped_rules": []
+}

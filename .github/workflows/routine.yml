@@ -1,0 +1,86 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 mosnin
+#
+# Daily routine scan of this repository: scans with live advisory data,
+# compares with the previous history entry, uploads SARIF to code scanning
+# and keeps the history as an artifact. Only this job may write security events.
+# Actions are pinned to full commit SHAs (version in the trailing comment);
+# Dependabot should keep them current and each SHA should be re-verified on update.
+
+name: routine
+
+on:
+  schedule:
+    - cron: "17 4 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: routine
+  cancel-in-progress: false
+
+jobs:
+  routine:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      security-events: write
+      actions: read
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "22"
+          cache: npm
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: npm run build
+      - name: Restore previous history
+        # Uses the gh CLI that ships on GitHub-hosted runners, so no extra action is needed.
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          prev="$(gh run list --repo "$GITHUB_REPOSITORY" --workflow routine.yml --status success --limit 1 --json databaseId --jq '.[0].databaseId // empty')"
+          if [ -n "$prev" ]; then
+            gh run download "$prev" --repo "$GITHUB_REPOSITORY" --name blackfortress-history --dir .blackfortress
+          else
+            echo "No earlier successful routine run: starting a new history."
+          fi
+      - name: Routine scan
+        id: routine
+        env:
+          BF_MODE: routine
+          BF_PATH: "."
+          BF_FORMAT: markdown
+          BF_OUTPUT_DIR: ${{ runner.temp }}/blackfortress
+          BF_CACHE_DIR: ${{ runner.temp }}/blackfortress-cache
+        run: node scripts/action-run.mjs
+      - name: Upload SARIF to code scanning
+        if: ${{ always() && steps.routine.outputs.sarif != '' }}
+        uses: github/codeql-action/upload-sarif@51f77329afa6477de8c49fc9c7046c15b9a4e79d # v3.29.5
+        with:
+          sarif_file: ${{ steps.routine.outputs.sarif }}
+          category: blackfortress-routine
+      - name: Keep history
+        if: ${{ always() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: blackfortress-history
+          path: |
+            .blackfortress/history/
+            .blackfortress/routine.md
+          retention-days: 90
+          if-no-files-found: warn
+      - name: Report verdict
+        env:
+          VERDICT: ${{ steps.routine.outputs.verdict }}
+        run: |
+          echo "Routine verdict: $VERDICT"
+          if [ "$VERDICT" != "pass" ]; then echo "::warning::BlackFortress routine verdict: $VERDICT (see the job summary and .blackfortress/routine.md)"; fi

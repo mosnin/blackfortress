@@ -1,0 +1,17 @@
+[
+  { "ecosystem": "npm", "name": "lodash", "version": "4.17.21", "purl": "pkg:npm/lodash@4.17.21" },
+  { "ecosystem": "npm", "name": "@angular/core", "version": "17.0.0", "purl": "pkg:npm/%40angular/core@17.0.0" },
+  { "ecosystem": "npm", "name": "@Acme/Widget", "version": "1.0.0-beta.1", "purl": "pkg:npm/%40acme/widget@1.0.0-beta.1" },
+  { "ecosystem": "PyPI", "name": "Django_Rest", "version": "3.14.0", "purl": "pkg:pypi/django-rest@3.14.0" },
+  { "ecosystem": "PyPI", "name": "PyYAML", "version": "6.0.1", "purl": "pkg:pypi/pyyaml@6.0.1" },
+  { "ecosystem": "Go", "name": "github.com/gorilla/mux", "version": "v1.8.0", "purl": "pkg:golang/github.com/gorilla/mux@v1.8.0" },
+  { "ecosystem": "Go", "name": "golang.org/x/net", "version": "v0.7.0", "purl": "pkg:golang/golang.org/x/net@v0.7.0" },
+  { "ecosystem": "crates.io", "name": "serde_json", "version": "1.0.108", "purl": "pkg:cargo/serde_json@1.0.108" },
+  { "ecosystem": "RubyGems", "name": "rails", "version": "7.1.2", "purl": "pkg:gem/rails@7.1.2" },
+  { "ecosystem": "Packagist", "name": "Symfony/HTTP-Kernel", "version": "v6.4.0", "purl": "pkg:composer/symfony/http-kernel@v6.4.0" },
+  { "ecosystem": "Maven", "name": "org.apache.logging.log4j:log4j-core", "version": "2.14.1", "purl": "pkg:maven/org.apache.logging.log4j/log4j-core@2.14.1" },
+  { "ecosystem": "NuGet", "name": "Newtonsoft.Json", "version": "13.0.1", "purl": "pkg:nuget/Newtonsoft.Json@13.0.1" },
+  { "ecosystem": "Pub", "name": "HTTP", "version": "1.1.0", "purl": "pkg:pub/http@1.1.0" },
+  { "ecosystem": "Hex", "name": "Phoenix", "version": "1.7.10", "purl": "pkg:hex/phoenix@1.7.10" },
+  { "ecosystem": "npm", "name": "left pad", "version": "1.0.0+build.5", "purl": "pkg:npm/left%20pad@1.0.0%2Bbuild.5" }
+]
