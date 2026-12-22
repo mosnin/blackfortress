@@ -8,6 +8,7 @@
 import { posixDirname } from "../harness/util.js";
 import { canonicalJson, sha256 } from "../hash.js";
 import { affectedVersions, SEVERITY_ORDER, severityAtLeast, type Finding, type ScanResult, type Severity } from "../model.js";
+import { comparePriority, priorityOf } from "../priority.js";
 import { managerFor } from "../sca/fix.js";
 import { isMaliciousAdvisory, maliciousFix } from "../sca/malicious.js";
 import { compareSemver, sameLine } from "../sca/version.js";
@@ -71,9 +72,11 @@ function malware(fs: readonly Finding[]): string | null {
   return `${maliciousFix({ name: bad[0]!.package!.name, version: versions.join(", ") }).summary} bf fix does not do this for you (${[...new Set(bad.map((f) => f.ruleId))].join(", ")}).`;
 }
 
-/** The advisories behind some findings, worst first. */
+/** The advisories behind some findings, most urgent first. */
 export function advisoryRefs(fs: readonly Finding[]): AdvisoryRef[] {
-  return fs.map((f) => ({ id: f.ruleId, severity: f.severity, title: f.title, fingerprint: f.fingerprint })).sort((a, b) => SEVERITY_ORDER[b.severity] - SEVERITY_ORDER[a.severity] || a.id.localeCompare(b.id));
+  return [...fs]
+    .sort((a, b) => comparePriority(priorityOf(a), priorityOf(b)) || a.ruleId.localeCompare(b.ruleId))
+    .map((f) => ({ id: f.ruleId, severity: f.severity, title: f.title, fingerprint: f.fingerprint }));
 }
 
 /** Why one finding cannot be fixed by this tool, or null. */
@@ -124,7 +127,12 @@ export function selectGroups(baseline: ScanResult, opts: Pick<FixOptions, "finge
     if (fixable.some((f) => selected.includes(f))) groups.push(groupOf(fixable));
     for (const [why, fs] of blocked) groups.push(groupOf(fs, why));
   }
-  return groups.sort((a, b) => SEVERITY_ORDER[b.severity] - SEVERITY_ORDER[a.severity] || a.package.localeCompare(b.package) || Number(a.skip !== undefined) - Number(b.skip !== undefined));
+  return groups.sort(compareGroups);
+}
+
+/** The order groups are attempted in, which decides what a limit on their number leaves out. */
+export function compareGroups(a: Group, b: Group): number {
+  return comparePriority(priorityOf(a.findings), priorityOf(b.findings)) || a.package.localeCompare(b.package) || Number(a.skip !== undefined) - Number(b.skip !== undefined);
 }
 
 function groupOf(fs: Finding[], skip?: string): Group {

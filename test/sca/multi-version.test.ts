@@ -19,6 +19,9 @@ import { createScaScanner } from "../../src/sca/index.js";
 import { toCycloneDx } from "../../src/report/cyclonedx.js";
 import { startStub, type Stub } from "./osv-stub.js";
 
+// These scans run online against a stand-in advisory service; none may ask CISA.
+process.env["BF_KEV_URL"] = "off";
+
 const semver = (name: string, events: Record<string, string>[]) => ({ package: { ecosystem: "npm", name }, ranges: [{ type: "SEMVER", events }] });
 
 /** Fixed separately on the 1.x and 5.x lines. */

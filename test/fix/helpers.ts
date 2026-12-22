@@ -264,7 +264,7 @@ const RECALL = "GHSA-aaaa-0000-0061";
 const ADVISORIES: { id: string; name: string; range: string; doc: Record<string, unknown> }[] = [
   { id: "GHSA-aaaa-0000-0001", name: "vuln-a", range: "<1.0.1 || >=2.0.0 <2.0.1", doc: advisory("GHSA-aaaa-0000-0001", "vuln-a", [[{ introduced: "0" }, { fixed: "1.0.1" }], [{ introduced: "2.0.0" }, { fixed: "2.0.1" }]], HOSTILE) },
   { id: "GHSA-aaaa-0000-0002", name: "vuln-major", range: "<2.0.0", doc: advisory("GHSA-aaaa-0000-0002", "vuln-major", [[{ introduced: "0" }, { fixed: "2.0.0" }]]) },
-  { id: "GHSA-aaaa-0000-0003", name: "vuln-nofix", range: ">=0.0.0", doc: advisory("GHSA-aaaa-0000-0003", "vuln-nofix", [[{ introduced: "0" }]]) },
+  { id: "GHSA-aaaa-0000-0003", name: "vuln-nofix", range: ">=0.0.0", doc: { ...advisory("GHSA-aaaa-0000-0003", "vuln-nofix", [[{ introduced: "0" }]]), aliases: ["CVE-2026-10003"] } },
   { id: "GHSA-aaaa-0000-0004", name: "vuln-host", range: "<1.0.1", doc: advisory("GHSA-aaaa-0000-0004", "vuln-host", [[{ introduced: "0" }, { fixed: "1.0.1" }]]) },
   { id: "GHSA-aaaa-0000-0005", name: "vuln-swap", range: "<1.0.1", doc: advisory("GHSA-aaaa-0000-0005", "vuln-swap", [[{ introduced: "0" }, { fixed: "1.0.1" }]]) },
   { id: "GHSA-aaaa-0000-0006", name: "vuln-climb", range: "<1.0.1", doc: advisory("GHSA-aaaa-0000-0006", "vuln-climb", [[{ introduced: "0" }, { fixed: "1.0.1" }]]) },

@@ -119,7 +119,7 @@ function matchesStatus(f: Finding, status: string): boolean {
   }
 }
 
-/** Filters, then sorts most severe first. Severity is a minimum. */
+/** Filters without sorting; agentFindings sorts. Severity is a minimum. */
 export function filterFindings(findings: readonly Finding[], f: { severity?: Severity; kind?: FindingKind; status?: string }): Finding[] {
   const status = f.status ?? "active";
   return findings.filter(
@@ -138,6 +138,7 @@ function scanSummary(result: ScanResult, root: string, savedTo: string, limit: n
     summary: report.summary,
     coverage: report.coverage,
     advisorySource: result.inputs.advisorySource,
+    ...(report.prioritization ? { prioritization: report.prioritization } : {}),
     findingsReturned: Math.min(total, limit),
     findingsTotal: total,
     findings: report.findings.slice(0, limit),
@@ -160,7 +161,7 @@ const scanRepository: ToolDef = {
     properties: {
       path: pathProp("Repository directory to scan."),
       failOn: { type: "string", enum: SEVERITIES, description: "Lowest severity that makes the verdict fail. Defaults to the repository policy (high)." },
-      offline: { type: "boolean", description: "Do not contact the OSV advisory service; use the local cache only." },
+      offline: { type: "boolean", description: "Do not contact the OSV advisory service or the CISA list of exploited vulnerabilities; use the local cache only." },
       scanners: { type: "array", items: { type: "string", enum: SCANNER_IDS }, maxItems: 5, description: "Run only these scanners." },
     },
     required: ["path"],
@@ -184,7 +185,7 @@ const scanRepository: ToolDef = {
 const listFindings: ToolDef = {
   name: "list_findings",
   title: "List findings from the last scan",
-  description: "Lists findings from the last saved scan of a repository, most severe first. Does not scan; call scan_repository first.",
+  description: "Lists findings from the last saved scan of a repository, in the order to fix them: known malware, then known exploited (CISA KEV), then severity, then runtime before development-only. prioritization says whether the exploited list could be read. Does not scan; call scan_repository first.",
   inputSchema: {
     type: "object",
     properties: {
@@ -213,6 +214,7 @@ const listFindings: ToolDef = {
       root,
       scannedAt: result.finishedAt,
       verdict: result.verdict,
+      ...(result.inputs.prioritization ? { prioritization: result.inputs.prioritization } : {}),
       matched: matched.length,
       returned: Math.min(matched.length, limit),
       findings: matched.slice(0, limit),
@@ -252,7 +254,7 @@ const getFinding: ToolDef = {
 const planFix: ToolDef = {
   name: "plan_fix",
   title: "Plan a fix",
-  description: "Proposes fix plans (upgrade targets, edits, rotations) for one finding or for every active finding in the last saved scan. Stores nothing and runs nothing.",
+  description: "Proposes fix plans (upgrade targets, edits, rotations) for one finding or for every active finding in the last saved scan, in the order to work on them. prioritization says whether the list of exploited vulnerabilities, which is part of that order, could be read. Stores nothing and runs nothing.",
   inputSchema: {
     type: "object",
     properties: {
@@ -277,7 +279,7 @@ const planFix: ToolDef = {
     }
     const harness = await loadHarness();
     const plans = harness.planFixes(subject, root);
-    return okResult({ root, plans });
+    return okResult({ root, plans, ...(result.inputs.prioritization ? { prioritization: result.inputs.prioritization } : {}) });
   },
 };
 
@@ -334,7 +336,7 @@ const prepareFix: ToolDef = {
       packages: { type: "array", items: { type: "string", minLength: 1, maxLength: 214 }, maxItems: 100, description: "Fix these packages by name." },
       severity: { type: "string", enum: SEVERITIES, description: "Minimum severity that selects a package. Defaults to the policy's failOn, or everything when fingerprints or packages are given." },
       group: { type: "string", enum: ["lockfile"], description: "Put every update that holds up on one branch per lockfile instead of one branch per package. Faster for many packages, and the updates are checked together. Each package's result is in members." },
-      max: { type: "integer", minimum: 1, maximum: 100, description: "Attempt at most this many packages, most severe first. Default 10, or 100 with group." },
+      max: { type: "integer", minimum: 1, maximum: 100, description: "Attempt at most this many packages, most urgent first. Default 10, or 100 with group." },
       allowMajor: { type: "boolean", description: "Allow upgrades across a breaking release line. Only when a person asked for it." },
       dryRun: { type: "boolean", description: "Return the plan and create nothing." },
       offline: { type: "boolean", description: "Use only cached advisories and cached package metadata." },
@@ -400,7 +402,7 @@ const sbom: ToolDef = {
   description: "Builds a CycloneDX 1.6 SBOM of the repository's locked dependencies, with known vulnerabilities and licenses.",
   inputSchema: {
     type: "object",
-    properties: { path: pathProp("Repository directory."), offline: { type: "boolean", description: "Do not contact the OSV advisory service." } },
+    properties: { path: pathProp("Repository directory."), offline: { type: "boolean", description: "Do not contact the OSV advisory service or the CISA list of exploited vulnerabilities." } },
     required: ["path"],
     additionalProperties: false,
   },

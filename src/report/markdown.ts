@@ -6,7 +6,7 @@
 // or HTML into a rendered pull request comment.
 
 import type { Finding, FindingKind, ScanResult, Severity } from "../model.js";
-import { compareFindings, findingPath, oneLine, packageLabel, severalVersions, toRelativePosix, truncate } from "./util.js";
+import { catalogText, compareFindings, exploitedText, findingPath, oneLine, packageLabel, severalVersions, toRelativePosix, truncate } from "./util.js";
 
 export interface MarkdownOptions {
   /** Maximum active findings listed in detail. Default 50. */
@@ -86,6 +86,9 @@ function findingBlock(f: Finding, root: string): string[] {
   const label = packageLabel(f);
   const pkg = label ? ` in ${code(label)}` : "";
   out.push(`- **${f.severity.toUpperCase()}** ${code(f.ruleId)} ${escapeMarkdown(truncate(f.title, 200))}${pkg}${loc ? ` at ${code(loc)}` : ""}`);
+  const exploited = exploitedText(f);
+  if (exploited) out.push(`  - Known exploited: ${escapeMarkdown(exploited)}`);
+  if (f.exposure?.scope === "dev") out.push("  - Development only, according to the lockfile");
   for (const v of severalVersions(f)) {
     const how = [v.direct === true ? "direct" : v.direct === false ? "transitive" : "", v.path ? `via ${code(truncate(v.path, 200))}` : ""].filter(Boolean).join(", ");
     out.push(`  - Installed ${code(v.version)}${how ? ` (${how})` : ""}: ${v.targetVersion ? `fixed in ${code(v.targetVersion)}` : "no fixed version published"}`);
@@ -118,6 +121,8 @@ export function toMarkdown(r: ScanResult, opts: MarkdownOptions = {}): string {
       `${active.length} active, ${suppressed.length} suppressed. Fail threshold: ${r.failOn}.`,
     "",
   );
+  const catalog = catalogText(r.inputs.prioritization?.exploited);
+  if (catalog) lines.push(escapeMarkdown(catalog), "");
   const ns = r.inputs.notScanned;
   if (ns) {
     const parts = [

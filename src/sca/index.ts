@@ -66,7 +66,7 @@ export async function runSca(ctx: ScanContext, clientOptions: Partial<OsvClientO
   const unchecked = uncheckedFiles(ctx, parsed);
   if (parsed.lockfiles.length === 0) {
     const status = unchecked.open.length > 0 ? "partial" : "skipped";
-    return { findings: [], coverage: { scanner: "sca", status, ...notRead(unchecked.open), detail: ["no lockfiles found", ...unchecked.notes].join("; "), filesExamined: 0, durationMs: Date.now() - t0 }, packages: [], advisorySource: "offline" };
+    return { findings: [], coverage: { scanner: "sca", status, ...notRead(unchecked.open), ...incomplete(unchecked.files), detail: ["no lockfiles found", ...unchecked.notes].join("; "), filesExamined: 0, durationMs: Date.now() - t0 }, packages: [], advisorySource: "offline" };
   }
   const client = new OsvClient({ cacheDir: ctx.options.cacheDir, offline: ctx.options.offline, log: ctx.log, ...clientOptions });
 
@@ -171,13 +171,14 @@ export async function runSca(ctx: ScanContext, clientOptions: Partial<OsvClientO
   const notes = [...gaps, ...unchecked.notes];
   return {
     findings: applyMaliciousRemedy(findings),
-    coverage: { scanner: "sca", status, ...(gaps.length === 0 ? notRead(unchecked.open) : {}), detail: [base, ...notes].join("; "), filesExamined: parsed.lockfiles.length, durationMs: Date.now() - t0 },
+    coverage: { scanner: "sca", status, ...(gaps.length === 0 ? notRead(unchecked.open) : {}), ...incomplete(unchecked.files), detail: [base, ...notes].join("; "), filesExamined: parsed.lockfiles.length, durationMs: Date.now() - t0 },
     packages: parsed.packages,
     advisorySource: advisorySource(client, ctx.options.offline),
   };
 }
 
 const notRead = (open: UnreadFile[]): { notRead?: UnreadFile[] } => (open.length > 0 ? { notRead: open } : {});
+const incomplete = (files: UnreadFile[]): { incompleteFiles?: UnreadFile[] } => (files.length > 0 ? { incompleteFiles: files } : {});
 
 const MAX_NAMED = 5;
 
@@ -197,9 +198,10 @@ const NEEDS_PACKAGE_JSON: ReadonlySet<string> = new Set(["package-lock.json", "n
 
 /**
  * Every lockfile and manifest whose dependencies this scan did not check, as
- * coverage notes. `open` has those no unexpired ignore accepts; they hold the scan.
+ * coverage notes. `open` has those no unexpired ignore accepts; they hold the
+ * scan. `files` has all of them.
  */
-function uncheckedFiles(ctx: ScanContext, parsed: LockfileParseResult): { notes: string[]; open: UnreadFile[] } {
+function uncheckedFiles(ctx: ScanContext, parsed: LockfileParseResult): { notes: string[]; open: UnreadFile[]; files: UnreadFile[] } {
   const withheld = ctx.withheldManifests ?? [];
   const byPath = new Map([...withheld.map((w) => w.file), ...ctx.files].map((f) => [f.path, f]));
   const readFile = (path: string): string | undefined => {
@@ -229,6 +231,9 @@ function uncheckedFiles(ctx: ScanContext, parsed: LockfileParseResult): { notes:
     if (beside) add({ path, reason: `no packages in it, but ${beside.manifest} declares ${beside.count}` });
   }
 
+  // Of a file whose only gap is that some requirements have no version, those names are what was left out.
+  const namesLeftOut = new Map<string, string>();
+  const otherGaps = new Set([...all.keys(), ...aside.map((g) => g.path)]);
   const pinned = pinnedByRequirements(parsed.packages);
   for (const u of parsed.unpinned) {
     const dir = u.path.slice(0, u.path.lastIndexOf("/") + 1);
@@ -236,6 +241,7 @@ function uncheckedFiles(ctx: ScanContext, parsed: LockfileParseResult): { notes:
     if (["poetry.lock", "uv.lock", "Pipfile.lock"].some((n) => byPath.has(dir + n))) continue;
     const loose = [...new Set(u.names)].filter((n) => !pinned.get(dir)?.has(n));
     if (loose.length === 0) continue;
+    if (!otherGaps.has(u.path)) namesLeftOut.set(u.path, sha256(loose.sort().join("\n")));
     const gap = { path: u.path, reason: `${loose.length} ${loose.length === 1 ? "requirement" : "requirements"} without an exact version` };
     if (byPath.get(u.path)?.inSkipDir || isAsidePath(u.path)) aside.push(gap);
     else add(gap);
@@ -258,7 +264,12 @@ function uncheckedFiles(ctx: ScanContext, parsed: LockfileParseResult): { notes:
   }
   if (accepted.length > 0) notes.push(`not checked, accepted by an ignore: ${named(accepted)}`);
   if (aside.length > 0) notes.push(`not checked, in test or example directories: ${named(aside)}`);
-  return { notes, open: open.map((g) => (byPath.has(g.path) ? withHash(g, readFile(g.path)) : g)) };
+  const hashed = (g: UnreadFile): UnreadFile => (byPath.has(g.path) ? withHash(g, readFile(g.path)) : g);
+  const files = [...new Map([...aside, ...accepted, ...open].map((g) => [g.path, g])).values()].map((g) => {
+    const names = namesLeftOut.get(g.path);
+    return names === undefined ? hashed(g) : { ...g, sha256: names };
+  });
+  return { notes, open: open.map(hashed), files };
 }
 
 function advisorySource(client: OsvClient, offline: boolean): ScanInputs["advisorySource"] {

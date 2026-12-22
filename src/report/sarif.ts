@@ -10,6 +10,7 @@ import { POLICY_FILE } from "../policy.js";
 import {
   TOOL_DISPLAY_NAME,
   TOOL_INFORMATION_URI,
+  catalogText,
   compareFindings,
   cweNumbers,
   encodeRelativeUri,
@@ -200,6 +201,8 @@ function resultProperties(f: Finding): Record<string, unknown> {
       ...(f.package.affected ? { affected: f.package.affected } : {}),
     };
   }
+  if (f.exploited) p.exploited = f.exploited;
+  if (f.exposure) p.exposure = f.exposure;
   if (f.cvss) p.cvss = f.cvss;
   if (f.references && f.references.length) p.references = f.references;
   if (f.fix?.targetVersion) p.fixVersion = f.fix.targetVersion;
@@ -251,6 +254,8 @@ export function toSarif(r: ScanResult): SarifLog {
       level: (c.status === "failed" ? "error" : "warning") as SarifLevel,
       message: { text: truncate(`${c.scanner}: ${c.status}${c.detail ? ` (${oneLine(c.detail)})` : ""}`, 1000) },
     }));
+  const catalog = r.inputs.prioritization?.exploited;
+  if (catalog?.status === "unavailable" || catalog?.status === "stale") notifications.push({ level: "note", message: { text: truncate(oneLine(catalogText(catalog)), 1000) } });
   return {
     $schema: SARIF_SCHEMA,
     version: "2.1.0",
@@ -276,6 +281,7 @@ export function toSarif(r: ScanResult): SarifLog {
         properties: {
           verdict: r.verdict,
           failOn: r.failOn,
+          ...(r.inputs.prioritization ? { prioritization: r.inputs.prioritization } : {}),
           inputSha256: r.inputs.inputSha256,
           resultSha256: r.resultSha256,
         },

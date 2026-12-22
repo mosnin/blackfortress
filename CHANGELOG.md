@@ -43,11 +43,17 @@ Manifests and unpinned requirements in test, example, documentation and template
 
 ### Added
 
+- Findings are listed and fixed in a new order: known malware, then vulnerabilities on the CISA Known Exploited Vulnerabilities list, then by severity, with development-only packages last within a severity. Verdict, severity, fingerprints and the order in the scan JSON do not change. New optional fields: `exploited` and `exposure` on findings, and `inputs.prioritization`, which says whether the list could be read.
+- A new request: when a dependency finding has a CVE id, a scan downloads that list from www.cisa.gov, at most once a day. `--no-network` and `BF_KEV_URL=off` turn it off. It is not made when `BF_OSV_URL` names a mirror, unless `BF_KEV_URL` is set too. See `docs/ARCHITECTURE.md`.
+- `bf fleet run`: scans every repository on a list, keeps the results and a `RISKS.md` in a private state repository, and posts what changed as one issue comment. It only reports. New formats: `blackfortress.fleet-config.v1`, `blackfortress.fleet-repo.v1` and `blackfortress.fleet-digest.v1`. See `docs/FLEET.md`.
 - `bf fix --group lockfile`: every npm or pnpm update that holds up, on one branch and in one draft pull request per lockfile. With `--open-pr` it replaces its own superseded pull request, never one a person changed. See `docs/FIX.md`.
+- `coverage.incompleteFiles`, a new optional field, names files a scanner did not take in full although it ran. `bf verify`, `bf fix` and `bf routine` no longer count a finding as fixed when it vanished from such a file, for example because a lockfile became unreadable under an ignore that accepts that, or because the line was padded past the length limit. They say `unconfirmed`, and `bf verify` holds.
+- The routine report lists findings in the new order, marks exploited ones and says whether the list could be read. It counts dependency findings as fixed when the last lockfile is gone. `bf fix` and `bf fix-plan` say when the list could not be read or is old.
 - `coverage.notRead` in the scan result names the files that were not checked. The summary line of `bf scan` and `bf check` names them too. `bf verify` and `bf fix` confirm a fix although such files exist when none of them changed since the baseline.
 - Format support: bun.lock version 2, yarn berry metadata up to version 10, and pnpm lockfiles that hold two YAML documents. Both documents are read.
 
 ### Fixed
 
+- A `.blackfortress.json` that is a link to a file outside the scanned directory is refused (exit 2). It was read, and an error could quote part of it.
 - A pnpm lockfile with a repeated key or a second document no longer loses the first one without notice.
 - An advisory with a withdrawal date in the future, or one that cannot be read, is no longer hidden.

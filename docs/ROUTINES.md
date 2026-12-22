@@ -7,6 +7,8 @@ bf routine .            # live advisory data
 bf routine . --offline  # cache only; dependency coverage is partial without a full cache
 ```
 
+This is for one repository, with the history inside it. To watch many repositories from one machine, with one digest and one list of open risks, use `bf fleet run`: see [FLEET.md](FLEET.md).
+
 ## What a run does
 
 1. Records `startedAt` and git HEAD (or null when there is no repository).
@@ -17,7 +19,7 @@ bf routine . --offline  # cache only; dependency coverage is partial without a f
    - **added**: not in the previous scan and not previously recorded as fixed.
    - **regressed**: recorded as fixed by an earlier run, and back now.
    - **fixed**: gone, and the scanner that finds that kind of finding ran fully this time.
-   - **unconfirmed**: gone, but its scanner was partial, failed or skipped. A partial scan never resolves a finding. It stays open and is reported again on each run until a full one finds it (then it counts as known, not new) or does not (then it is fixed).
+   - **unconfirmed**: gone, but its scanner was partial, failed or skipped, or did not take all of the file in (a lockfile left unread although an ignore accepts that, or a line too long for the rules). Such a scan never resolves a finding. When no lockfile is left at all, dependency findings whose lockfile was deleted are fixed. It stays open and is reported again on each run until a full one finds it (then it counts as known, not new) or does not (then it is fixed).
    - **newly published advisories**: added dependency findings on a package whose manifest, name and version were already present in the previous scan. The code did not change; the advisory database did.
    - **version changes**: known findings that cover other installed versions than before. The fingerprint is the same, so they are not "added".
 6. Writes `.blackfortress/history/<timestamp>-<resultSha8>.json` and `.blackfortress/routine.md`.
@@ -47,9 +49,9 @@ The scan stored in the entry has `Finding.status` set (`new`, `existing`, `regre
 }
 ```
 
-Each diff item is `{ fingerprint, ruleId, kind, severity, path?, package? }`. The file is canonical JSON; `sha256` is the sha256 of the canonical JSON with `sha256` set to `""`.
+Each diff item is `{ fingerprint, ruleId, kind, severity, path?, package?, exploited? }`, in the order of [ARCHITECTURE.md](ARCHITECTURE.md#order-of-findings). The file is canonical JSON; `sha256` is the sha256 of the canonical JSON with `sha256` set to `""`.
 
-An entry with unconfirmed findings also has `carried`: those findings in full, so the next run can compare with them.
+An entry with unconfirmed findings also has `carried`: those findings in full, so the next run can compare with them. `carriedLeftOut` stands for what was left out of their files when they were last seen.
 
 `fixedHistory` carries forward every fingerprint recorded as fixed and not seen since, so a reappearance months later is still a regression.
 

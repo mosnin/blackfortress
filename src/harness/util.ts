@@ -7,6 +7,8 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { devNull } from "node:os";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
+import { NOT_ATTEMPTED } from "../scan.js";
+import { sameFamily } from "../sca/manifests.js";
 import { canonicalJson, sha256 } from "../hash.js";
 import { writeFileNoFollow } from "../safefs.js";
 import { affectedVersions, type Finding, type FindingKind, type ScannerCoverage } from "../model.js";
@@ -43,6 +45,38 @@ export function kindFullyCovered(kind: string, coverage: readonly ScannerCoverag
   return coverage.some((c) => c.scanner === id && c.status === "ran");
 }
 
+/** The scanners whose reading of a file decides whether a finding of `kind` in it is seen. License findings need sca to read the lockfile. */
+function readersOf(kind: string): string[] {
+  const id = scannerForKind(kind);
+  return id === null ? [] : id === "license" ? ["license", "sca"] : [id];
+}
+
+/** What stands for the part of `path` that was left out for findings of `kind`: undefined when nothing was, null when that is not known. */
+export function leftOut(kind: string, path: string | undefined, coverage: readonly ScannerCoverage[]): string | null | undefined {
+  const files = readersOf(kind).flatMap((id) => coverage.find((c) => c.scanner === id)?.incompleteFiles ?? []);
+  const f = files.find((x) => x.path === path);
+  return f === undefined ? undefined : (f.sha256 ?? null);
+}
+
+/**
+ * Whether a scan proves that a finding it does not report is gone. The scanner
+ * has to have run in full, and has to have read all of the file, or have left
+ * out the same part as when the finding was last seen (`before`, from
+ * leftOut). For a file that no longer exists, set `gone`.
+ */
+export function settled(kind: string, path: string | undefined, coverage: readonly ScannerCoverage[], opts: { gone: boolean; before?: string | null | undefined }): boolean {
+  const left = leftOut(kind, path, coverage);
+  if (left !== undefined && (left === null || left !== opts.before)) return false;
+  if (opts.gone && path !== undefined && (kind === "dependency" || kind === "license")) {
+    const sca = coverage.find((c) => c.scanner === "sca");
+    // The manifest beside a deleted lockfile still installs something, and nothing says what.
+    if ((sca?.incompleteFiles ?? []).some((f) => posixDirname(f.path) === posixDirname(path) && sameFamily(path, f.path))) return false;
+    // Without a lockfile left there is nothing for sca to do.
+    if (kind === "dependency" && sca?.status === "skipped" && !NOT_ATTEMPTED.has(sca.detail ?? "")) return true;
+  }
+  return kindFullyCovered(kind, coverage);
+}
+
 /**
  * True when `path` was examined in full in the later scan even though its
  * scanner reports partial coverage: the only gaps are files that the earlier
@@ -65,6 +99,7 @@ export function findingRef(f: Finding): RoutineFindingRef {
   const ref: RoutineFindingRef = { fingerprint: f.fingerprint, ruleId: f.ruleId, kind: f.kind, severity: f.severity };
   const p = findingPath(f);
   if (p !== undefined) ref.path = p;
+  if (f.exploited) ref.exploited = true;
   if (f.package) ref.package = `${f.package.ecosystem}/${f.package.name}@${affectedVersions(f.package).map((v) => v.version).join(", ")}`;
   return ref;
 }

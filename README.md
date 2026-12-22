@@ -73,7 +73,7 @@ steps:
       upload-sarif: "true"
 ```
 
-Inputs: `path`, `fail-on`, `format` (json, sarif, markdown, cyclonedx, agent), `upload-sarif`, `offline`, `allow-partial`. Outputs: `verdict`, `sarif`, `report`, `result-sha256`. The job summary gets the Markdown report. For a daily routine scan with history, copy [.github/workflows/routine.yml](.github/workflows/routine.yml) and see [docs/ROUTINES.md](docs/ROUTINES.md).
+Inputs: `path`, `fail-on`, `format` (json, sarif, markdown, cyclonedx, agent), `upload-sarif`, `offline`, `allow-partial`. Outputs: `verdict`, `sarif`, `report`, `result-sha256`. The job summary gets the Markdown report. For a daily routine scan with history, copy [.github/workflows/routine.yml](.github/workflows/routine.yml) and see [docs/ROUTINES.md](docs/ROUTINES.md). To watch many repositories from one machine, with one digest and one list of open risks, see [docs/FLEET.md](docs/FLEET.md).
 
 ## What it checks
 
@@ -82,6 +82,7 @@ This is the honest list. If a check is not here, BlackFortress does not do it.
 | Area | What | Limits |
 |---|---|---|
 | Dependencies | package-lock.json v1 to v3, npm-shrinkwrap.json, pnpm-lock.yaml v5 to v9, yarn.lock v1 and berry, bun.lock, requirements*.txt pins, Pipfile.lock, poetry.lock, uv.lock, go.mod and go.sum, Cargo.lock, Gemfile.lock, composer.lock. Matched against OSV.dev, with a disk cache. CVSS 3.x scoring; the smallest upgrade that clears every advisory, chosen separately for each installed version so an npm or Cargo copy stays on its own release line when a fix exists there. | No reachability analysis. CVSS 4.0 vectors are recognized but not scored. Go standard-library advisories are not queried. Offline without a cache means partial coverage and a `hold` verdict. |
+| Order | Reports, fix plans and `bf fix` start with known malware, then vulnerabilities on the CISA Known Exploited Vulnerabilities list, then by severity, with development-only packages last within a severity. | Order only: verdict and severity do not change. When the list cannot be read or is old, the result says so. Development-only is known for npm lockfiles version 2 and 3 and pnpm version 9. |
 | Secrets | 24 rules for cloud, SCM, payment, messaging and AI provider tokens, private keys, JWTs, database URLs, and a generic high-entropy assignment rule. Values are redacted; fingerprints hash the value. | Line based. Does not scan git history. PKCS#12 files and base64-wrapped private keys are not recognized. The generic rule goes by the name in front of the value: it needs a telling word (password, token, key and similar) and 16 or more characters, takes only the first item of a list, and misses values made of lower case letters only. Rated low, so below the default `failOn`: generic secrets and Authorization headers in test, example and documentation paths, and database URLs whose host is local or whose password looks made up. |
 | Code | 41 line and token rules with CWE ids for JS/TS, Python, Go, Ruby, PHP, Java and shell (injection, eval, unsafe deserialization, weak crypto, TLS verification off, and similar). Comments and strings are ignored. | No data flow: a dangerous value built on an earlier line is missed. A query that inserts only table or column names is medium, below the default `failOn`, unless the file shows that a name comes from a request, or handles requests and does not show where the name comes from. |
 | Configuration | Dockerfile, GitHub Actions workflows (unpinned actions, pull_request_target checkouts, script injection, permissions), Kubernetes manifests, Terraform (AWS, GCP, Azure basics), Docker Compose, npmrc, pypirc and netrc credentials. | Subset YAML and HCL readers; no variable resolution, no Helm rendering. |
@@ -135,10 +136,14 @@ A commented example lives in [examples/](examples/).
 - **Symbolic** reads the BlackFortress scan result (verdict, coverage, `resultSha256`, `inputSha256`) as one input to its release gate. It does not read fix evidence files yet.
 - **Admetos**: the app manifest, event schemas and site entry are in [integrations/](integrations/).
 
+## Network access
+
+A scan sends package names and versions to api.osv.dev. When a dependency finding has a CVE id, it also downloads the CISA list from www.cisa.gov, at most once a day; that request says nothing about your code. `--no-network` turns both off, and `BF_KEV_URL=off` only the second. `BF_OSV_URL` and `BF_KEV_URL` name mirrors. `bf fix`, `--external` tools and commands from your policy make requests of their own. `bf fleet run` clones from GitHub and uses its API, also with `--offline`.
+
 ## Security
 
 See [SECURITY.md](SECURITY.md) to report a vulnerability in BlackFortress itself.
 
 ## License and data
 
-BlackFortress is MIT licensed ([LICENSE](LICENSE)). Vulnerability data comes from [OSV.dev](https://osv.dev) and is subject to the licenses of its sources; see [NOTICE.md](NOTICE.md) and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for attribution.
+BlackFortress is MIT licensed ([LICENSE](LICENSE)). Vulnerability data comes from [OSV.dev](https://osv.dev) and is subject to the licenses of its sources; the list of exploited vulnerabilities comes from [CISA](https://www.cisa.gov/known-exploited-vulnerabilities-catalog) (CC0 1.0); see [NOTICE.md](NOTICE.md) and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for attribution.

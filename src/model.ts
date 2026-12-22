@@ -105,6 +105,29 @@ export interface FixSuggestion {
   automatable: boolean;
 }
 
+/** The advisory is on a public list of vulnerabilities exploited in the wild. */
+export interface Exploited {
+  source: "cisa-kev";
+  /** The CVE ids of this finding that the list names. */
+  cves: string[];
+  /** YYYY-MM-DD, when the first of them was listed. */
+  dateAdded: string;
+  /** The list names ransomware campaigns that use one of them. */
+  ransomware: boolean;
+}
+
+/**
+ * How a package got into the lockfile. "dev": through devDependencies only.
+ * "unknown": the lockfile does not settle it. This is not about whether the
+ * vulnerable code runs.
+ */
+export interface Exposure {
+  scope: "runtime" | "dev" | "unknown";
+  basis: "lockfile";
+  /** Package names from a direct dependency to this one: the shortest path behind the claim. */
+  path?: string[];
+}
+
 export interface Finding {
   /** Stable across scans; see fingerprint.ts. */
   fingerprint: string;
@@ -128,6 +151,10 @@ export interface Finding {
   cwe?: string[];
   cvss?: { version: string; vector: string; score: number };
   fix?: FixSuggestion;
+  /** Order only: never changes severity, verdict or suppression. When absent, see inputs.prioritization before reading it as "not exploited". Additive, optional. */
+  exploited?: Exploited;
+  /** Order only, like `exploited`. npm (version 2 and 3) and pnpm (version 9) lockfiles; absent otherwise. Additive, optional. */
+  exposure?: Exposure;
   /** Which scanner produced it: "bf-sca", "bf-secrets", "osv-scanner", ... */
   source: string;
   /** Set by the policy engine. */
@@ -149,6 +176,14 @@ export interface ScannerCoverage {
    * Absent when there are other gaps. Additive, optional.
    */
   notRead?: UnreadFile[];
+  /**
+   * Every file this scanner did not take in full, whether or not that makes it
+   * partial: a gap a policy ignore accepts, test input, or a line too long for
+   * line rules that could hold a finding. `sha256` stands for what was left
+   * out. A finding that vanishes from such a file is not proven fixed unless
+   * the same was left out when it was last seen. Additive, optional.
+   */
+  incompleteFiles?: UnreadFile[];
   filesExamined?: number;
   durationMs?: number;
 }
@@ -163,6 +198,30 @@ export interface ScanInputs {
   advisorySource: "network" | "cache" | "offline" | "mixed";
   /** What discovery left out, so a clean result is not mistaken for full coverage. Additive, optional. */
   notScanned?: NotScannedCounts;
+  /** What the order of findings is based on. Never affects the verdict. Additive, optional. */
+  prioritization?: { exploited: ExploitedCatalog };
+}
+
+/** Whether this scan could check its findings against the list of exploited vulnerabilities. */
+export interface ExploitedCatalog {
+  source: "cisa-kev";
+  /**
+   * current: read, and recent. stale: read from an old copy, see detail.
+   * unavailable: not read, so no finding was checked. not-needed: no
+   * dependency finding has a CVE id to look up.
+   */
+  status: "current" | "stale" | "unavailable" | "not-needed";
+  catalogVersion?: string;
+  /** When CISA released that version, ISO 8601. */
+  released?: string;
+  /** When this copy was downloaded, ISO 8601. */
+  fetchedAt?: string;
+  /** Vulnerabilities on the list. */
+  entries?: number;
+  /** Dependency findings without a CVE id. The list only knows CVE ids, so these could not be checked. */
+  findingsWithoutCve?: number;
+  /** Why the status is stale or unavailable. */
+  detail?: string;
 }
 
 /** Counts of paths discovery did not hand to scanners, by reason. */

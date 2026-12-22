@@ -3,7 +3,8 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { describeFinding, exitCodeFor, hookOutput, main, parseArgs, parseSeverity, safeText, UsageError, type CliIo, type FlagSpec } from "../../src/cli.js";
+import { describeFinding, exitCodeFor, hookOutput, main, parseArgs, parseSeverity, safeText, summaryLine, UsageError, type CliIo, type FlagSpec } from "../../src/cli.js";
+import type { ScanResult } from "../../src/model.js";
 import { VERSION } from "../../src/version.js";
 
 const SPEC: FlagSpec = {
@@ -99,6 +100,19 @@ test("main: help, version and usage errors", async () => {
   assert.match(io.err, /expires must be in the future/);
   io = fakeIo();
   assert.equal(await main(["explain"], io), 2);
+});
+
+test("explain and the summary line show what orders a finding", () => {
+  const f = {
+    fingerprint: "bf1:x", kind: "dependency" as const, ruleId: "GHSA-1", title: "t", description: "d", severity: "high" as const, confidence: 1, source: "bf-sca",
+    exploited: { source: "cisa-kev" as const, cves: ["CVE-2026-1"], dateAdded: "2026-12-11", ransomware: true },
+    exposure: { scope: "dev" as const, basis: "lockfile" as const },
+  };
+  assert.match(describeFinding(f), /known to be exploited: CVE-2026-1 \(CISA KEV, listed 2026-12-11, used by ransomware\)\ndependency scope: dev /);
+  const line = (status: string, suppressed = false): string => summaryLine({ verdict: "fail", failOn: "high", coverage: [], findings: [suppressed ? { ...f, suppressed: { reason: "r", by: "policy" } } : f], inputs: { prioritization: { exploited: { source: "cisa-kev", status } } }, summary: { active: 1, suppressed: 0, bySeverity: { critical: 0, high: 1, medium: 0, low: 0, info: 0 } } } as unknown as ScanResult);
+  assert.match(line("current"), /; 1 known to be exploited$/);
+  assert.match(line("unavailable", true), /\(1 high\); known exploitation not checked$/);
+  assert.match(line("stale", true), /old list$/);
 });
 
 test("explain names every installed version and every place", () => {

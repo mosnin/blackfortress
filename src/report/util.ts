@@ -3,8 +3,10 @@
 //
 // Small helpers shared by the report writers. Pure functions only.
 
-import type { AffectedVersion, Finding, Severity } from "../model.js";
-import { SEVERITY_ORDER, affectedVersions } from "../model.js";
+import type { AffectedVersion, ExploitedCatalog, Finding, Severity } from "../model.js";
+import { affectedVersions } from "../model.js";
+
+export { compareFindings } from "../priority.js";
 
 export const TOOL_DISPLAY_NAME = "BlackFortress";
 export const TOOL_INFORMATION_URI = "https://github.com/mosnin/blackfortress";
@@ -23,18 +25,6 @@ export function numericSeverity(f: Finding): number {
   const s = f.cvss?.score;
   if (typeof s === "number" && Number.isFinite(s) && s >= 0 && s <= 10) return s;
   return SEVERITY_SCORE[f.severity];
-}
-
-/** Sorts most severe first, then by rule id and location for stable output. */
-export function compareFindings(a: Finding, b: Finding): number {
-  const d = SEVERITY_ORDER[b.severity] - SEVERITY_ORDER[a.severity];
-  if (d !== 0) return d;
-  const r = a.ruleId.localeCompare(b.ruleId);
-  if (r !== 0) return r;
-  const pa = findingPath(a);
-  const pb = findingPath(b);
-  if (pa !== pb) return pa < pb ? -1 : 1;
-  return a.fingerprint < b.fingerprint ? -1 : a.fingerprint > b.fingerprint ? 1 : 0;
 }
 
 /** The file a finding points at: its location, else the manifest of its package. */
@@ -105,4 +95,19 @@ export function packageLabel(f: Finding): string | undefined {
 export function severalVersions(f: Finding): AffectedVersion[] {
   const versions = f.package ? affectedVersions(f.package) : [];
   return versions.length > 1 ? versions : [];
+}
+
+/** "CVE-2026-1 (CISA KEV, listed 2026-12-11, used by ransomware)", or undefined when not listed. */
+export function exploitedText(f: Finding): string | undefined {
+  const e = f.exploited;
+  return e ? `${e.cves.join(", ")} (CISA KEV, listed ${e.dateAdded}${e.ransomware ? ", used by ransomware" : ""})` : undefined;
+}
+
+/** One sentence on what the exploited list could say about this scan. Empty when there was nothing to look up. */
+export function catalogText(c: ExploitedCatalog | undefined): string {
+  if (!c) return "";
+  const unasked = c.findingsWithoutCve ? ` ${c.findingsWithoutCve} dependency ${c.findingsWithoutCve === 1 ? "finding has" : "findings have"} no CVE id and could not be checked.` : "";
+  if (c.status === "not-needed") return unasked && `Known exploitation (CISA KEV):${unasked}`;
+  if (c.status === "unavailable") return `Known exploitation was not checked: CISA KEV is unavailable (${c.detail ?? "no reason given"}). A finding without a mark may still be exploited.`;
+  return `Known exploitation checked against CISA KEV ${c.catalogVersion ?? ""}${c.status === "stale" ? `, which is not current: ${c.detail ?? "old copy"}` : ""}.${unasked}`;
 }

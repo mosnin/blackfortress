@@ -24,7 +24,7 @@ import { EditError } from "./jsonedit.js";
 import { movedTo, type LockModel } from "./lock.js";
 import { ManifestError } from "./manifests.js";
 import { checkTree, commitTree, dependencyScan, findEarlier, inPrefix, installAll, installedMalware, installedVersions, managerOf, MOVED_DOWN, NO_COMMANDS, openProject, refused, remainingVersions, staleLocks, stopped, takeBranch, unreachable, takeEarlier, versionProblems, type AddTree, type Checked, type Project, type Run } from "./project.js";
-import { advisoryRefs, askedFor, lockBranch, maxSeverity, movesOf, selectGroups, type Group, type LockBranch, type Target } from "./select.js";
+import { advisoryRefs, askedFor, compareGroups, lockBranch, maxSeverity, movesOf, selectGroups, type Group, type LockBranch, type Target } from "./select.js";
 import type { FixGroupResult, FixMember, FixStatus, ManifestEdit } from "./types.js";
 
 /** After this many failed attempts at several packages together, each one goes alone. */
@@ -120,7 +120,7 @@ export interface LockfileGroup {
 
 /** Members of the result for what --max left out, so that nothing presents the lockfile as clean. */
 export function leftOutMembers(g: LockfileGroup): { notAttempted?: FixMember[] } {
-  return g.leftOut.length === 0 ? {} : { notAttempted: sortMembers(g.leftOut.map((x) => memberOf(x, "skipped", ["left out by --max"]))) };
+  return g.leftOut.length === 0 ? {} : { notAttempted: sortMembers(g.leftOut.map((x) => memberOf(x, "skipped", ["left out by --max"])), g.leftOut) };
 }
 
 export const nothingToUpdate = (g: LockfileGroup): string => (g.leftOut.length === 0 ? "no selected package in this lockfile can be updated" : `no package in this lockfile that --max leaves in can be updated; ${g.leftOut.length} more ${g.leftOut.length === 1 ? "was" : "were"} left out`);
@@ -139,14 +139,20 @@ export function withMoves<T extends Pick<FixMember, "package" | "moves">>(r: T, 
   return { ...r, moves };
 }
 
-export const sortMembers = (ms: FixMember[]): FixMember[] => ms.sort((a, b) => SEVERITY_ORDER[b.severity] - SEVERITY_ORDER[a.severity] || a.package.localeCompare(b.package) || a.status.localeCompare(b.status));
+/** Members in the order of their groups, which is the order to work in. */
+export function sortMembers(ms: FixMember[], groups: readonly Group[]): FixMember[] {
+  const at = new Map<string, number>();
+  for (const [i, g] of [...groups].sort(compareGroups).entries()) if (!at.has(g.package)) at.set(g.package, i);
+  const rank = (m: FixMember): number => at.get(m.package) ?? groups.length;
+  return ms.sort((a, b) => rank(a) - rank(b) || SEVERITY_ORDER[b.severity] - SEVERITY_ORDER[a.severity] || a.status.localeCompare(b.status));
+}
 
 /** `result` is the empty result for the group; it lists everything selected. */
 export async function fixLockfile(run: Run, g: LockfileGroup, result: FixGroupResult, addTree: AddTree, cleaner: Git): Promise<FixGroupResult> {
   const lockPath = inPrefix(run.prefix, g.manifest);
   const branch = lockBranch(lockPath, g.groups, run.opts, run.base);
   const clean = (texts: readonly string[]): string[] => texts.map((t) => scrub(t, run.env));
-  const untouched = (reason?: string, status: FixStatus = "skipped"): FixMember[] => sortMembers(g.groups.map((x) => memberOf(x, x.skip === undefined ? status : "skipped", clean([x.skip ?? reason ?? "not attempted"]), x.code ? { reasonCode: x.code } : {})));
+  const untouched = (reason?: string, status: FixStatus = "skipped"): FixMember[] => sortMembers(g.groups.map((x) => memberOf(x, x.skip === undefined ? status : "skipped", clean([x.skip ?? reason ?? "not attempted"]), x.code ? { reasonCode: x.code } : {})), g.groups);
   const nothing = (r: FixGroupResult): FixGroupResult => ({ ...r, members: untouched(r.reasons.join("; ")) });
 
   const first = g.groups.find((x) => x.skip === undefined);
@@ -360,7 +366,7 @@ class Stack {
         out.push(memberOf({ ...g, findings: open }, tried ? why.status : "skipped", tried ? why.reasons : [g.skip ?? "not attempted"], { versionsAfter, notes: tried ? why.notes : [] }));
       }
     }
-    return sortMembers(out);
+    return sortMembers(out, this.g.groups);
   }
 
   /** The package as the last accepted tree has it, when something selected is left that can be updated. */

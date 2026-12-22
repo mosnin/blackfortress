@@ -5,11 +5,12 @@
 // and an expiry; an expired ignore stops applying and is reported as a policy
 // finding so risk acceptance never silently becomes permanent.
 
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import type { Finding, ScannerId, Severity } from "./model.js";
 import { fingerprint } from "./fingerprint.js";
 import { compileGlob, type GlobMatcher } from "./glob.js";
+import { isInside } from "./safefs.js";
 
 export const POLICY_FILE = ".blackfortress.json";
 const MAX_IGNORE_DAYS = 365;
@@ -52,6 +53,8 @@ const SEVERITIES = new Set(["critical", "high", "medium", "low", "info"]);
 export function loadPolicy(root: string): { policy: Policy; source: string | null; raw: string } {
   const file = join(root, POLICY_FILE);
   if (!existsSync(file)) return { policy: structuredClone(DEFAULT_POLICY), source: null, raw: "" };
+  // Its text is quoted in errors, so a link must not lead to a file the repository does not hold.
+  if (!isInside(realpathSync(root), realpathSync(file))) throw new PolicyError(`${POLICY_FILE} is a link to a file outside the scanned directory`);
   const raw = readFileSync(file, "utf8");
   if (raw.length > 256 * 1024) throw new PolicyError(`${POLICY_FILE} is larger than 256 KiB`);
   let parsed: unknown;

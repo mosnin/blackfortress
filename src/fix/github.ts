@@ -46,7 +46,8 @@ export function fetchApi(base: string, tok: string): GithubApi {
   return async (method, path, body) => {
     const r = await fetch(base + path, {
       method,
-      redirect: "error",
+      // Not followed: the caller sees the 301 of a renamed repository, and the token goes nowhere else.
+      redirect: "manual",
       signal: AbortSignal.timeout(API_TIMEOUT_MS),
       headers: { accept: "application/vnd.github+json", "x-github-api-version": "2022-11-28", "user-agent": "blackfortress", authorization: `Bearer ${tok}`, ...(body === undefined ? {} : { "content-type": "application/json" }) },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),

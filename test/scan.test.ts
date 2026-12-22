@@ -4,14 +4,17 @@
 import { test } from "node:test";
 import { ALNUM, Fake } from "./secrets/fake.js";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { computeResultSha256 } from "../src/baseline.js";
 import { fingerprint } from "../src/fingerprint.js";
 import type { Finding, PackageRef, ScanContext, Scanner, ScannerOutput } from "../src/model.js";
-import { DEFAULT_POLICY } from "../src/policy.js";
+import { DEFAULT_POLICY, loadPolicy } from "../src/policy.js";
 import { computeVerdict, dedupeFindings, runScan, runScanners, ScanInputError, type ScanHooks } from "../src/scan.js";
+
+// These scans run online with stand-in scanners; none may ask CISA.
+process.env["BF_KEV_URL"] = "off";
 
 function tree(files: Record<string, string>): string {
   const root = mkdtempSync(join(tmpdir(), "bf-scan-"));
@@ -450,6 +453,21 @@ test("runScan: code and config snippets are redacted like secret snippets", asyn
     assert.ok(!text.includes("Sup3rS3cretPassw0rdQ"), "password leaked into the result");
     assert.ok(r.findings.some((f) => f.kind === "code" || f.kind === "config"), "the code/config findings still exist");
   } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a policy that links out of the scanned directory is refused, and the error does not quote the file", () => {
+  const outside = tree({ "secret.txt": "not for the log" });
+  const root = tree({ "conf/policy.json": JSON.stringify({ failOn: "low" }) });
+  try {
+    symlinkSync(join(outside, "secret.txt"), join(root, ".blackfortress.json"));
+    assert.throws(() => loadPolicy(root), (e: Error) => /link to a file outside/.test(e.message) && !e.message.includes("not for"));
+    rmSync(join(root, ".blackfortress.json"));
+    symlinkSync("conf/policy.json", join(root, ".blackfortress.json"));
+    assert.equal(loadPolicy(root).policy.failOn, "low");
+  } finally {
+    rmSync(outside, { recursive: true, force: true });
     rmSync(root, { recursive: true, force: true });
   }
 });

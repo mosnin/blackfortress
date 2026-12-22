@@ -120,6 +120,8 @@ export interface RoutineFindingRef {
   severity: Severity;
   path?: string;
   package?: string;
+  /** On the list of exploited vulnerabilities. */
+  exploited?: true;
 }
 
 /** A finding present in both runs whose affected installed versions changed. */

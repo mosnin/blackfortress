@@ -12,7 +12,7 @@ The harness turns scan results into work an agent can do safely, and refuses to 
 
 ## Fix plans (`planFixes(result, root)`)
 
-Only active findings are planned; suppressed ones are skipped. Plans are sorted by severity, then removals of known malware first, then rotations, upgrades, edits, license and policy items.
+Only active findings are planned; suppressed ones are skipped. Plans are in the order of `priority.ts`: known malware, known exploited, severity, runtime before development-only dependencies. Within that, removals come first, then rotations, upgrades, edits, license and policy items.
 
 | Kind | Grouping | Contents | Automatable |
 |---|---|---|---|
@@ -42,6 +42,7 @@ Checks, in order. Any **rejection** makes the verdict `rejected`; otherwise any 
 | A target is present but suppressed (policy ignore or inline `bf-ignore`). | Reject: "suppressed instead of fixed". |
 | A target is absent, but its file still exists and is no longer scanned (new exclude, new `.gitignore` entry, padded past the size limit). | Reject: "hidden instead of fixed". |
 | A target is absent, but the scanner that finds it did not run fully. | Hold: unconfirmed. Only a note when all that is missing are dependency files that were unread in the baseline too, did not change since, and are not the file of the target. |
+| A target is absent and its scanner ran, but did not take all of its file in (`coverage.incompleteFiles`), and the baseline did not leave out the same part. | Hold: unconfirmed. |
 | No new active finding at or above `failOn`. | Reject for each new one. |
 | New active findings below `failOn`. | Note for each, up to 20. |
 | A known finding covers vulnerable versions it did not cover before. | Reject when it is at or above `failOn` and more versions came than went; otherwise a note. |

@@ -16,7 +16,8 @@ import { planFixes } from "../harness/plan.js";
 import { sealDocument } from "../harness/util.js";
 import { BELOW_THRESHOLD, verifyFix } from "../harness/verify.js";
 import { canonicalJson, sha256 } from "../hash.js";
-import { SEVERITY_ORDER, type ScanOptions, type ScanResult } from "../model.js";
+import type { ScanOptions, ScanResult } from "../model.js";
+import { catalogText } from "../report/util.js";
 import { isInside, writeFileNoFollow } from "../safefs.js";
 import { runScan } from "../scan.js";
 import { VERSION } from "../version.js";
@@ -30,7 +31,7 @@ import { EditError } from "./jsonedit.js";
 import { ManifestError, planDeclarations, planExistingOverrides, type ProjectFiles } from "./manifests.js";
 import { findTool, pinnedVersion, type PmContext } from "./pm.js";
 import { checkTree, commitTree, findEarlier, FIXES_DIR, inPrefix, installAll, installedMalware, installedVersions, managerOf, NO_COMMANDS, openProject, refused, remainingVersions, staleLocks, stopped, takeBranch, takeEarlier, unreachable, versionProblems, type AddTree, type Project, type Run, type Tree } from "./project.js";
-import { advisoryRefs, branchName, lockBranch, lockDirOf, selectGroups, type Group } from "./select.js";
+import { advisoryRefs, branchName, compareGroups, lockBranch, lockDirOf, selectGroups, type Group } from "./select.js";
 import { FIX_SCHEMA, type FixGroupResult, type FixOptions, type FixReport, type ManifestEdit } from "./types.js";
 
 export { FIX_SCHEMA, BRANCH_PREFIX } from "./types.js";
@@ -119,6 +120,9 @@ export async function runFix(opts: FixOptions): Promise<FixReport> {
     const dependencyCoverage = dependency?.status ?? "missing";
     if (dependencyCoverage !== "ran" && dependencyCoverage !== "skipped") notes.push(`Dependency scanning was incomplete (${dependencyCoverage}${dependency?.detail ? ": " + dependency.detail : ""}), so there can be vulnerable packages this run does not know about.`);
 
+    const listed = baseline.inputs.prioritization?.exploited;
+    if (listed?.status === "unavailable" || listed?.status === "stale") notes.push(`${catalogText(listed)} That list is part of the order fixes are tried in, and so of what --max leaves out.`);
+
     let baselineRel: string | null = null;
     let baselinePath = join(scratch, "baseline.json");
     const baselineText = JSON.stringify(baseline, null, 2) + "\n";
@@ -128,7 +132,7 @@ export async function runFix(opts: FixOptions): Promise<FixReport> {
     // In lockfile mode the same package in two lockfiles is two groups.
     const lockfiles = opts.group === "lockfile" ? [...new Set(byPackage.flatMap((g) => g.moves.map((m) => m.manifest)))].sort() : [];
     const perLockfile: LockfileGroup[] = lockfiles.map((manifest) => ({ manifest, groups: selectGroups(baseline, opts, manifest), leftOut: [] })).filter((l) => l.groups.length > 0);
-    const groups = opts.group === "lockfile" ? perLockfile.flatMap((l) => l.groups).sort((a, b) => SEVERITY_ORDER[b.severity] - SEVERITY_ORDER[a.severity]) : byPackage;
+    const groups = opts.group === "lockfile" ? perLockfile.flatMap((l) => l.groups).sort(compareGroups) : byPackage;
     const attempt = groups.filter((g) => g.skip === undefined);
     const chosen = new Set(opts.max !== undefined ? attempt.slice(0, opts.max) : attempt);
     const notAttempted = attempt.filter((g) => !chosen.has(g)).map((g) => (opts.group === "lockfile" ? `${g.package} (${g.targets[0]!.manifest})` : g.package));
@@ -250,7 +254,7 @@ function planGroup(run: Run, g: Group, result: FixGroupResult, baseTree: string)
 function planLockfile(run: Run, l: LockfileGroup, result: FixGroupResult, baseTree: string): FixGroupResult {
   const plans = l.groups.map((g) => ({ g, plan: g.skip !== undefined ? { ...result, status: "skipped" as const, reasons: [g.skip], edits: [], filesChanged: [] } : planGroup(run, g, { ...result, notes: [] }, baseTree) }));
   const planned = plans.filter((p) => p.plan.status === "planned");
-  const members = sortMembers(plans.map(({ g, plan }) => memberOf(g, plan.status, plan.reasons, g.code ? { reasonCode: g.code } : {})));
+  const members = sortMembers(plans.map(({ g, plan }) => memberOf(g, plan.status, plan.reasons, g.code ? { reasonCode: g.code } : {})), l.groups);
   if (planned.length === 0) return { ...result, status: "skipped", reasons: [nothingToUpdate(l)], members };
   return {
     ...result,

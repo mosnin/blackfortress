@@ -27,6 +27,10 @@ export interface AgentFinding {
   package?: { ecosystem: string; name: string; version: string; direct?: boolean; affected?: AffectedVersion[] };
   cvss?: number;
   fix?: { type: string; targetVersion?: string; automatable: boolean; commands?: string[] };
+  /** On the CISA list of known exploited vulnerabilities. When absent, read prioritization before taking it as not exploited. */
+  exploited?: Finding["exploited"];
+  /** Whether the lockfile has it for development only. Decides order, not whether to fix. */
+  exposure?: Finding["exposure"];
   suppressed?: { by: string; expires?: string };
   status?: string;
   untrusted: { title: string; description: string; fixSummary?: string; suppressionReason?: string; snippet?: string };
@@ -39,6 +43,9 @@ export interface AgentReport {
   failOn: Severity;
   summary: ScanResult["summary"];
   coverage: Array<{ scanner: string; status: string; detail?: string }>;
+  /** What the order of findings is based on. */
+  prioritization?: ScanResult["inputs"]["prioritization"];
+  /** In the order to work on them. */
   findings: AgentFinding[];
   inputSha256: string;
   resultSha256: string;
@@ -73,6 +80,8 @@ function agentFinding(f: Finding, root: string): AgentFinding {
     if (several.length) out.package.affected = several;
   }
   if (f.cvss) out.cvss = f.cvss.score;
+  if (f.exploited) out.exploited = f.exploited;
+  if (f.exposure) out.exposure = f.exposure;
   if (f.fix) {
     out.fix = { type: f.fix.type, automatable: f.fix.automatable };
     if (f.fix.targetVersion) out.fix.targetVersion = f.fix.targetVersion;
@@ -98,6 +107,7 @@ export function toJsonForAgents(r: ScanResult): AgentReport {
     failOn: r.failOn,
     summary: r.summary,
     coverage: r.coverage.map((c) => (c.detail ? { scanner: c.scanner, status: c.status, detail: truncate(oneLine(c.detail), 1200) } : { scanner: c.scanner, status: c.status })),
+    ...(r.inputs.prioritization ? { prioritization: r.inputs.prioritization } : {}),
     findings: [...r.findings].sort(compareFindings).map((f) => agentFinding(f, r.inputs.root)),
     inputSha256: r.inputs.inputSha256,
     resultSha256: r.resultSha256,

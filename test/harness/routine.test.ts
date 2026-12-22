@@ -3,11 +3,14 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync, writeFileSync } from "node:fs";
+import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { HISTORY_DIR, listHistory, runRoutine } from "../../src/harness/routine.js";
 import { documentHashValid } from "../../src/harness/util.js";
-import type { PackageRef } from "../../src/model.js";
+import type { PackageRef, Scanner } from "../../src/model.js";
+import { sastScanner } from "../../src/sast/index.js";
+import { secretsScanner } from "../../src/secrets/index.js";
+import { FIXTURES } from "../sca/helpers.js";
 import { cleanup, hooksWith, markerScanner, steppingClock, stubSca, tempRepo, writeFiles } from "./helpers.js";
 
 test("routine: added, fixed, regressed and history entries", async () => {
@@ -161,6 +164,61 @@ test("routine: a known finding on other installed versions is reported", async (
     assert.equal(r.unchanged, 1);
     assert.deepEqual(r.versionChanges.map((c) => [c.introduced, c.resolved]), [[["3.0.0"], ["1.0.0"]]]);
     assert.match(readFileSync(r.markdownPath, "utf8"), /## Known findings, other installed versions \(1\)[\s\S]*\| 3\.0\.0 \| 1\.0\.0 \|/);
+  } finally {
+    cleanup(root);
+  }
+});
+
+test("routine: padding a line past the length limits is not a fix, on no later run either", async () => {
+  const bad = "const cp = require('child_process');\ncp.exec('ls ' + req.query.x);\n";
+  const value = ["q7Xk2Lp9", "Rt4Vw8Zb", "N3mC6yHd"].join("");
+  const files = (pad: string): Record<string, string> => ({ "a.js": bad.replace("cp.exec", `${pad}cp.exec`), "conf.js": `${pad}const db_password = "${value}";\n` });
+  const root = tempRepo(files(""));
+  const clock = steppingClock();
+  const run = () => runRoutine({ root, now: clock, scanHooks: hooksWith([sastScanner, secretsScanner], clock) });
+  try {
+    assert.deepEqual((await run()).added.map((f) => f.kind).sort(), ["code", "secret"]);
+    writeFiles(root, files(";".repeat(1100)));
+    for (let i = 0; i < 2; i++) {
+      const r = await run();
+      assert.deepEqual([r.fixed.length, r.unconfirmed.length], [0, 2], `run ${i + 2}`);
+    }
+    writeFiles(root, { "a.js": "fine();\n", "conf.js": "fine();\n" });
+    assert.equal((await run()).fixed.length, 2);
+  } finally {
+    cleanup(root);
+  }
+});
+
+test("routine: a deleted lockfile ends its findings when nothing is left to scan", async () => {
+  const root = tempRepo({ "package-lock.json": "{}\n" });
+  const clock = steppingClock();
+  const state = { packages: [] as PackageRef[], advisories: [{ id: "GHSA-test-test-test", pkg: twoLine([["1.0.0"]]) }] };
+  const idle: Scanner = { id: "sca", version: "test", run: async () => ({ findings: [], packages: [], coverage: { scanner: "sca", status: "skipped", detail: "no lockfiles found" }, advisorySource: "offline" }) };
+  try {
+    await runRoutine({ root, now: clock, scanHooks: hooksWith([stubSca(state)], clock) });
+    rmSync(join(root, "package-lock.json"));
+    const r = await runRoutine({ root, now: clock, scanHooks: hooksWith([idle], clock) });
+    assert.deepEqual([r.fixed.length, r.unconfirmed.length], [1, 0]);
+  } finally {
+    cleanup(root);
+  }
+});
+
+test("routine: tables follow the order of urgency, mark what is exploited and say whether the list was read", async () => {
+  const root = tempRepo({ "package-lock.json": "{}\n" });
+  const clock = steppingClock();
+  const base = stubSca({ packages: [], advisories: ["CVE-2025-10000", "CVE-2025-55182"].map((id) => ({ id, pkg: twoLine([["1.0.0"]]) })) });
+  const medium: Scanner = { ...base, run: async (ctx) => { const out = await base.run(ctx); return { ...out, findings: out.findings.map((f) => (f.ruleId === "CVE-2025-55182" ? { ...f, severity: "medium" as const } : f)) }; } };
+  // The sample catalog lists CVE-2025-55182. Its release date is far in the past here, so it counts as old.
+  const text = readFileSync(join(FIXTURES, "kev-sample.json"), "utf8");
+  const kev = { source: { url: "https://kev.routine.test/feed.json" }, fetch: async () => ({ status: 200, text: async () => JSON.stringify({ ...(JSON.parse(text) as object), dateReleased: "2026-01-01T00:00:00Z" }) }) };
+  try {
+    const r = await runRoutine({ root, now: clock, scanHooks: { ...hooksWith([medium], clock), kev } });
+    assert.deepEqual(r.added.map((f) => [f.ruleId, f.exploited]), [["CVE-2025-55182", true], ["CVE-2025-10000", undefined]]);
+    const md = readFileSync(r.markdownPath, "utf8");
+    assert.match(md, /\| medium, exploited \|/);
+    assert.match(md, /CISA KEV.*days/);
   } finally {
     cleanup(root);
   }

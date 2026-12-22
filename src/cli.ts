@@ -14,6 +14,7 @@ import { markStatus } from "./baseline.js";
 import { affectedVersions, SEVERITY_ORDER, type Finding, type ScanOptions, type ScanResult, type Severity } from "./model.js";
 import { PolicyError } from "./policy.js";
 import { toCycloneDx, toJsonForAgents, toMarkdown, toSarif } from "./report/index.js";
+import { catalogText, exploitedText } from "./report/util.js";
 import { runScan, ScanInputError } from "./scan.js";
 import { VERSION } from "./version.js";
 import { AcceptError, buildIgnoreRule } from "./mcp/accept.js";
@@ -197,6 +198,11 @@ export function summaryLine(r: ScanResult): string {
   let line = `verdict ${r.verdict} (fail on ${r.failOn}): ${s.active} active finding${s.active === 1 ? "" : "s"}`;
   if (sev.length) line += ` (${sev.join(", ")})`;
   if (s.suppressed) line += `, ${s.suppressed} suppressed`;
+  const exploited = r.findings.filter((f) => f.exploited && !f.suppressed).length;
+  if (exploited) line += `; ${exploited} known to be exploited`;
+  const list = r.inputs.prioritization?.exploited.status;
+  if (list === "unavailable") line += "; known exploitation not checked";
+  if (list === "stale") line += "; known exploitation checked against an old list";
   if (gaps.length) line += `; incomplete coverage: ${gaps.join(", ")}`;
   return safeText(line);
 }
@@ -327,6 +333,9 @@ export function describeFinding(f: Finding): string {
     if (v.path) lines.push(`dependency path: ${v.path}`);
   }
   if (f.cvss) lines.push(`cvss ${f.cvss.version}: ${f.cvss.score} ${f.cvss.vector}`);
+  const exploited = exploitedText(f);
+  if (exploited) lines.push(`known to be exploited: ${exploited}`);
+  if (f.exposure) lines.push(`dependency scope: ${f.exposure.scope} (from the lockfile)`);
   if (f.cwe?.length) lines.push(`cwe: ${f.cwe.join(", ")}`);
   if (f.references?.length) lines.push(`references: ${f.references.join(", ")}`);
   lines.push(`source: ${f.source}`);
@@ -409,6 +418,8 @@ async function cmdFixPlan(argv: string[], io: CliIo): Promise<number> {
   }
   const harness = await loadHarness();
   printJson(io, harness.planFixes(result, root));
+  const listed = result.inputs.prioritization?.exploited;
+  if (listed?.status === "unavailable" || listed?.status === "stale") io.stderr.write(`bf: ${safeText(catalogText(listed))} The order of the plans depends on that list.\n`);
   return 0;
 }
 
@@ -568,6 +579,34 @@ async function cmdRoutine(argv: string[], io: CliIo): Promise<number> {
   return report.exitCode;
 }
 
+async function cmdFleet(argv: string[], io: CliIo): Promise<number> {
+  const p = parseArgs(argv, { state: { type: "string" }, "dry-run": { type: "boolean" }, offline: { type: "boolean" }, "no-network": { type: "boolean" }, quiet: { type: "boolean", short: "q" } });
+  if (p.positionals[0] !== "run") throw new UsageError("usage: bf fleet run --state OWNER/NAME");
+  maxPositionals(p, 1, "fleet run");
+  const state = flagStr(p, "state");
+  if (state === undefined) throw new UsageError("fleet run needs --state OWNER/NAME, the private repository that holds fleet.json");
+  const { runFleet } = await import("./fleet/index.js");
+  const { FixAbortedError } = await import("./fix/index.js");
+  const controller = new AbortController();
+  const say = (line: string): unknown => (flagBool(p, "quiet") ? undefined : io.stderr.write(`bf: ${safeText(line)}\n`));
+  const stop = (): void => controller.abort();
+  process.once("SIGINT", stop);
+  process.once("SIGTERM", stop);
+  try {
+    const report = await runFleet({ state, env: io.env, dryRun: flagBool(p, "dry-run"), offline: flagBool(p, "offline") || flagBool(p, "no-network"), signal: controller.signal, log: say });
+    printJson(io, report);
+    for (const n of report.notes) say(n);
+    say(`${report.repos.filter((r) => r.scanned).length} of ${report.repos.length} repositories scanned, ${report.alerts.length} change${report.alerts.length === 1 ? "" : "s"}, digest ${report.digest.status}`);
+    return report.exitCode;
+  } catch (e) {
+    if (e instanceof FixAbortedError) throw new UsageError("fleet run interrupted; the clones were removed");
+    throw e;
+  } finally {
+    process.removeListener("SIGINT", stop);
+    process.removeListener("SIGTERM", stop);
+  }
+}
+
 async function cmdInstallAgent(argv: string[], io: CliIo): Promise<number> {
   const p = parseArgs(argv, { target: { type: "string", multiple: true }, hooks: { type: "boolean" }, mode: { type: "string" } });
   maxPositionals(p, 1, "install-agent");
@@ -653,7 +692,7 @@ Commands:
       --format json|sarif|cyclonedx|markdown|agent   (default json)
       --output, -o FILE   write the report to FILE instead of stdout
       --fail-on SEV       critical, high, medium, low or info (default: policy)
-      --offline, --no-network   do not contact the OSV advisory service
+      --offline, --no-network   no advisory lookup at OSV, no download of the CISA list
       --external          also run osv-scanner, gitleaks, opengrep when on PATH
       --allow-partial     exit 0 on a hold verdict (incomplete coverage)
       --baseline FILE     mark findings new, existing or regressed against FILE
@@ -684,6 +723,11 @@ Commands:
       --pin SHA256 (expected baseline resultSha256), --fail-on SEV, --run-commands, --offline
                     Exit 0 verified, 1 rejected or hold.
   routine [path]    Scan, compare with history in .blackfortress/history. --fail-on SEV, --offline
+  fleet run         Scan every repository in fleet.json of a private state repository, store the
+                    result there and post what changed as one issue comment. Reports only.
+      --state OWNER/NAME   the state repository; the token comes from the environment
+      --dry-run            store and post nothing    --offline, --quiet, -q
+                    Exit 0 every repository was scanned, 1 one was not or the digest is not out.
   install-agent [path]   Install agent instructions and MCP config.
       --target claude|cursor|codex|generic (repeatable, default claude), --hooks, --mode auto|npx|local
   ignore ID --reason TEXT --expires YYYY-MM-DD [--owner NAME] [--path DIR]
@@ -707,6 +751,7 @@ const COMMANDS: Record<string, Command> = {
   fix: cmdFix,
   verify: cmdVerify,
   routine: cmdRoutine,
+  fleet: cmdFleet,
   "install-agent": cmdInstallAgent,
   ignore: cmdIgnore,
   hook: cmdHook,

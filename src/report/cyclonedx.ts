@@ -158,6 +158,8 @@ function vulnerabilityFor(f: Finding & { package: PackageRef }): CdxVulnerabilit
   if (cwes.length) v.cwes = cwes;
   if (f.fix?.summary) v.recommendation = f.fix.summary;
   v.properties = [{ name: "blackfortress:source", value: f.source }];
+  if (f.exploited) v.properties.push({ name: "blackfortress:exploited", value: `${f.exploited.source}: ${f.exploited.cves.join(", ")}` });
+  if (f.exposure) v.properties.push({ name: "blackfortress:exposure", value: f.exposure.scope });
   return v;
 }
 

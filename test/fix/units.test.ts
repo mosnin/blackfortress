@@ -6,6 +6,8 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { chmodSync, existsSync, linkSync, mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { dirname, join } from "node:path";
 import { after, before, test } from "node:test";
 import { fetchApi, ghApi, pushedLine, slugFromUrl } from "../../src/fix/github.js";
@@ -17,9 +19,9 @@ import { overridesPlace, packageJsonProblems, planDeclarations, planExistingOver
 import { findTool, pinnedVersion, projectObstacle, unsafePaths, type Tool } from "../../src/fix/pm.js";
 import { isExactVersion, isPackageName, raiseRange, rangeFloor, satisfies } from "../../src/fix/range.js";
 import { npmrcProblems, outsidePatterns, pnpmFieldProblems, workspaceProblems } from "../../src/fix/settings.js";
-import { mergeEdits, nextAim, parentsFirst } from "../../src/fix/group.js";
+import { mergeEdits, nextAim, parentsFirst, sortMembers } from "../../src/fix/group.js";
 import { askedFor, branchName, lockBranch, parseLockBranch, sameButBase, selectGroups } from "../../src/fix/select.js";
-import type { FixGroupResult } from "../../src/fix/types.js";
+import type { FixGroupResult, FixMember } from "../../src/fix/types.js";
 import { setYamlScalar } from "../../src/fix/yamledit.js";
 import type { Finding, ScanResult } from "../../src/model.js";
 import { sameLine } from "../../src/sca/version.js";
@@ -334,6 +336,26 @@ test("advisories that need a breaking upgrade are split from the ones that do no
   assert.deepEqual(major.map((g) => g.moves.map((m) => m.target)), [["11.0.0"]]);
 });
 
+test("members of a lockfile group are listed in the order they are worked on", () => {
+  const pkgFinding = (name: string, over: Partial<Finding>): Finding => {
+    const f = finding(`X-${name}`, "1.0.0", "1.0.1", over);
+    return { ...f, package: { ...f.package!, name } };
+  };
+  const groups = selectGroups(
+    {
+      findings: [
+        pkgFinding("a-dev", { exposure: { scope: "dev", basis: "lockfile" } }),
+        pkgFinding("b-high", {}),
+        pkgFinding("z-exploited", { severity: "medium", exploited: { source: "cisa-kev", cves: ["CVE-2026-1000"], dateAdded: "2026-12-01", ransomware: false } }),
+      ],
+      failOn: "medium",
+    } as unknown as ScanResult,
+    {},
+  );
+  const members = groups.map((g) => ({ package: g.package, severity: g.severity, status: "fixed" }) as unknown as FixMember).reverse();
+  assert.deepEqual(sortMembers(members, [...groups].reverse()).map((m) => m.package), ["z-exploited", "b-high", "a-dev"]);
+});
+
 test("branch names are stable, unique per advisory set and safe", () => {
   const g = (name: string, ids: string[]) => ({ package: name, findings: ids.map((i) => finding(i, "1.0.0", "1.0.1")) }) as never;
   assert.equal(branchName(g("a", ["1", "2"]), ""), branchName(g("a", ["2", "1"]), ""));
@@ -401,6 +423,22 @@ test("gh api: the token stays out of the arguments and the body goes through std
   assert.deepEqual(JSON.parse(readFileSync(join(d, "stdin"), "utf8")), { draft: true });
   assert.equal((await api("GET", "/repos/missing/x")).status, 404);
   await assert.rejects(fetchApi("http://127.0.0.1:9", tok)("GET", "/"), (e: Error) => !e.message.includes(tok));
+});
+
+test("a redirect from the API is reported as such and not followed", async () => {
+  let followed = 0;
+  const server = createServer((req, res) => {
+    if (req.url === "/new") followed++;
+    res.writeHead(301, { location: "/new" }).end("{}");
+  });
+  await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+  try {
+    const api = fetchApi(`http://127.0.0.1:${(server.address() as AddressInfo).port}`, "t");
+    assert.equal((await api("GET", "/repos/a/b")).status, 301);
+    assert.equal(followed, 0);
+  } finally {
+    server.close();
+  }
 });
 
 test("only github.com remotes name a repository", () => {

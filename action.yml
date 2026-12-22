@@ -32,7 +32,7 @@ inputs:
     required: false
     default: "false"
   offline:
-    description: Do not contact the OSV advisory service. Dependency matching is then partial unless the cache covers it, and the verdict is hold.
+    description: Do not contact the OSV advisory service or download the CISA list of exploited vulnerabilities. Dependency matching is then partial unless the cache covers it, and the verdict is hold.
     required: false
     default: "false"
   allow-partial:

@@ -43,6 +43,7 @@ describe("bf fix --group lockfile", { concurrency: 4 }, () => {
     const nested = await project(w, { manager: "npm", files: { "package.json": pkg({ "vuln-wide": "1.0.0" }) } });
     const two = await project(w, { manager: "npm", files: { "package.json": pkg({ "vuln-a": "^1.0.0" }), "tools/package.json": show(nested, "main", "package.json"), "tools/package-lock.json": show(nested, "main", "package-lock.json"), "tools/.npmrc": show(nested, "main", ".npmrc") } });
     repos["two"] = two;
+    repos["dev"] = await project(w, { manager: "npm", files: { "package.json": pkg({}, { devDependencies: { "vuln-a": "^1.0.0" } }), "tools/package.json": show(nested, "main", "package.json"), "tools/package-lock.json": show(nested, "main", "package-lock.json"), "tools/.npmrc": show(nested, "main", ".npmrc") } });
     w.registry.late = true;
   });
   after(async () => {
@@ -172,6 +173,17 @@ describe("bf fix --group lockfile", { concurrency: 4 }, () => {
     const g = group(r);
     assert.deepEqual(summary(g), { "vuln-carrier": "fixed", "mal-synthetic": "skipped" }, r.stderr);
     assert.match(member(g, "mal-synthetic").notes.join(), /does not undo what its install did/);
+  });
+
+  test("--max keeps the runtime package of one lockfile over the development-only one of another", async () => {
+    const r = await bfFix(w, repos["dev"]!, [...LOCKFILE, "--dry-run", "--max", "1"]);
+    assert.deepEqual(r.report.groups.map((g) => g.package), ["tools/package-lock.json"], r.stderr);
+    assert.deepEqual(r.report.notAttempted, ["vuln-a (package-lock.json)"]);
+  });
+
+  test("says that the list of exploited vulnerabilities, part of the order, could not be read", async () => {
+    const r = await bfFix(w, repos["npm"]!, [...LOCKFILE, "--dry-run"]);
+    assert.match(r.report.notes.join("\n"), /CISA KEV[\s\S]*part of the order fixes are tried in/, r.stderr);
   });
 
   test("two lockfiles make two groups; --max counts packages over both", async () => {

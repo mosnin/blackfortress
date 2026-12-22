@@ -39,6 +39,7 @@ describe("harness commands", () => {
     assert.ok(up, r.stdout);
     assert.equal(up.package?.name, "lodash");
     assert.equal(up.package?.targetVersion, "4.17.21");
+    assert.match(r.stderr, /exploited[\s\S]*The order of the plans depends on that list/);
     const bad = await runCli(["fix-plan", repo, "--fingerprint", "bf1:" + "0".repeat(32)]);
     assert.equal(bad.code, 2);
   });

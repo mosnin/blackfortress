@@ -38,6 +38,8 @@ import { applyPolicy, loadPolicy, PolicyError, type Policy } from "./policy.js";
 import { VERSION } from "./version.js";
 import { defaultCacheDir, isInside } from "./safefs.js";
 import { combinedFix, compareVersions, normalizePyPIName, scaScanner } from "./sca/index.js";
+import { markExposure } from "./sca/exposure.js";
+import { loadKev, markExploited, type KevOptions } from "./sca/kev.js";
 import { applyMaliciousRemedy } from "./sca/malicious.js";
 import { describeFixed, describeInstalled } from "./sca/fix.js";
 import { redactSecretsInText, secretsScanner } from "./secrets/index.js";
@@ -69,6 +71,8 @@ export interface ScanHooks {
   scanners?: Scanner[];
   /** Replaces the license step. */
   licenseScan?: LicenseScanFn;
+  /** Overrides for reading the list of exploited vulnerabilities. */
+  kev?: KevOptions;
 }
 
 const SEVERITIES: readonly Severity[] = ["critical", "high", "medium", "low", "info"];
@@ -415,7 +419,7 @@ export function summarize(findings: readonly Finding[]): ScanResult["summary"] {
 }
 
 /** Skip reasons that mean the scanner was never attempted. */
-const NOT_ATTEMPTED: ReadonlySet<string> = new Set(["disabled by policy", "not selected"]);
+export const NOT_ATTEMPTED: ReadonlySet<string> = new Set(["disabled by policy", "not selected"]);
 
 /**
  * fail: an active finding at or above failOn. hold: otherwise, when a scanner
@@ -615,7 +619,10 @@ export async function runScan(root: string, opts: Partial<ScanOptions> = {}, hoo
     }
   }
 
-  const findings = applyPolicy(dedupeFindings(tagged), policy, now()).map(redactFinding).sort(compareFindings);
+  const judged = applyPolicy(dedupeFindings(tagged), policy, now()).map(redactFinding).sort(compareFindings);
+  // Signals for the order in which readers list findings (priority.ts). They come last: nothing above may depend on them.
+  const kev = (): ReturnType<typeof loadKev> => loadKev({ cacheDir: options.cacheDir, offline: options.offline, now: () => now().getTime(), log, ...(hooks.kev ?? {}) });
+  const { findings, catalog } = await markExploited(markExposure(judged, files), kev);
   const allCoverage = [...coverage, ...skipped];
   const inputs: ScanInputs = {
     root: absRoot,
@@ -624,6 +631,7 @@ export async function runScan(root: string, opts: Partial<ScanOptions> = {}, hoo
     packages: packages.length,
     advisorySource: combineAdvisorySource(advisorySources),
     notScanned,
+    prioritization: { exploited: catalog },
   };
   const result: ScanResult = {
     schema: SCHEMA_VERSION,

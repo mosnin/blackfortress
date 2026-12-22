@@ -19,6 +19,8 @@ Records from sources whose data license restricts commercial use are dropped bef
 
 Many OSV records carry CVE identifiers and CVSS vectors that originate from the National Vulnerability Database. "This product uses data from the NVD API but is not endorsed or certified by the NVD." BlackFortress does not call the NVD API directly.
 
+To order findings, BlackFortress may also download the Known Exploited Vulnerabilities catalog of the U.S. Cybersecurity and Infrastructure Security Agency (CISA), which is published under CC0-1.0, and cache it. This is not an endorsement by CISA or the Department of Homeland Security. THIRD_PARTY_NOTICES.md has the terms.
+
 CVE is a registered trademark of The MITRE Corporation.
 
 See THIRD_PARTY_NOTICES.md for optional external tools and development dependencies.

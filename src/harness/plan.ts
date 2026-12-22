@@ -12,6 +12,8 @@ import { POLICY_FILE } from "../policy.js";
 import { compareVersions } from "../sca/version.js";
 import { isMaliciousAdvisory, maliciousFix } from "../sca/malicious.js";
 import { combinedFix, managerFor, upgradeCommands } from "../sca/fix.js";
+import { comparePriority, priorityOf, type Priority } from "../priority.js";
+import { exploitedText } from "../report/util.js";
 import type { FixPlan } from "./types.js";
 import { exists, findingPath, posixDirname, posixJoin } from "./util.js";
 
@@ -42,7 +44,12 @@ const KIND_ORDER: Record<FixPlan["kind"], number> = { remove: 0, "rotate-secret"
  */
 export function planFixes(result: ScanResult, root: string): FixPlan[] {
   const active = result.findings.filter((f) => !f.suppressed);
-  const plans: FixPlan[] = [];
+  const plans: Ranked[] = [];
+  const add = (plan: FixPlan, findings: readonly Finding[]): void => {
+    const exploited = [...new Set(findings.map(exploitedText).filter((x) => x !== undefined))];
+    if (exploited.length > 0) plan.notes.push(`Known to be exploited, so fix this first: ${exploited.join("; ")}.`);
+    plans.push({ plan, priority: priorityOf(findings) });
+  };
   const byPackage = new Map<string, Finding[]>();
   for (const f of active) {
     if (f.kind === "dependency" && f.package) {
@@ -50,17 +57,22 @@ export function planFixes(result: ScanResult, root: string): FixPlan[] {
       const list = byPackage.get(key) ?? [];
       list.push(f);
       byPackage.set(key, list);
-    } else if (f.kind === "secret") plans.push(secretPlan(f));
-    else if (f.kind === "license") plans.push(licensePlan(f));
-    else if (f.kind === "policy") plans.push(policyPlan(f));
-    else plans.push(editPlan(f));
+    } else if (f.kind === "secret") add(secretPlan(f), [f]);
+    else if (f.kind === "license") add(licensePlan(f), [f]);
+    else if (f.kind === "policy") add(policyPlan(f), [f]);
+    else add(editPlan(f), [f]);
   }
-  for (const group of byPackage.values()) plans.push(group.some(isMaliciousAdvisory) ? removePlan(group, root) : upgradePlan(group, root));
-  return plans.sort(comparePlans);
+  for (const group of byPackage.values()) add(group.some(isMaliciousAdvisory) ? removePlan(group, root) : upgradePlan(group, root), group);
+  return plans.sort(comparePlans).map((p) => p.plan);
 }
 
-function comparePlans(a: FixPlan, b: FixPlan): number {
-  return SEVERITY_ORDER[b.severity] - SEVERITY_ORDER[a.severity] || KIND_ORDER[a.kind] - KIND_ORDER[b.kind] || a.title.localeCompare(b.title) || a.id.localeCompare(b.id);
+interface Ranked {
+  plan: FixPlan;
+  priority: Priority;
+}
+
+function comparePlans({ plan: a, priority: p }: Ranked, { plan: b, priority: q }: Ranked): number {
+  return comparePriority(p, q) || KIND_ORDER[a.kind] - KIND_ORDER[b.kind] || a.title.localeCompare(b.title) || a.id.localeCompare(b.id);
 }
 
 function planId(fingerprints: readonly string[]): string {

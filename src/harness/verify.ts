@@ -22,7 +22,7 @@ import { HarnessInputError } from "./errors.js";
 import { DEFAULT_COMMAND_TIMEOUT_MS, runPolicyCommand } from "./commands.js";
 import { writeEvidence } from "./evidence.js";
 import type { CommandRecord, TargetRecord, VerifyOptions, VerifyResult } from "./types.js";
-import { coverageRank, displayPath, errorMessage, findingPath, gapsElsewhere, git, gitHead, kindFullyCovered, readJson, resolveInside } from "./util.js";
+import { coverageRank, displayPath, errorMessage, findingPath, gapsElsewhere, git, gitHead, kindFullyCovered, leftOut, readJson, resolveInside, settled } from "./util.js";
 
 const SEVERITIES: readonly Severity[] = ["critical", "high", "medium", "low", "info"];
 
@@ -241,6 +241,9 @@ export async function verifyFix(opts: VerifyOptions): Promise<VerifyResult> {
     } else if (before.kind !== "policy" && p !== undefined && existsSync(join(root, p)) && !isDiscovered(p)) {
       rec.outcome = "hidden";
       reject.push(`hidden instead of fixed: ${p} still exists but is no longer scanned (policy exclude, .gitignore, size or binary limit)`);
+    } else if (leftOut(before.kind, p, after.coverage) !== undefined && !settled(before.kind, p, after.coverage, { gone: false, before: leftOut(before.kind, p, baseline.coverage) }) && kindFullyCovered(before.kind, after.coverage)) {
+      rec.outcome = "unconfirmed";
+      hold.push(`unconfirmed: ${describeFinding(before)} is gone, but ${p} was not examined in full (${after.coverage.flatMap((c) => c.incompleteFiles ?? []).find((f) => f.path === p)!.reason})`);
     } else if (!kindFullyCovered(before.kind, after.coverage) && p !== undefined && existsSync(join(root, p)) && gapsElsewhere(before.kind, p, baseline.coverage, after.coverage)) {
       unchangedGaps = true;
     } else if (!kindFullyCovered(before.kind, after.coverage)) {

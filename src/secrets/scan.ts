@@ -7,6 +7,7 @@
 
 import type { Finding } from "../model.js";
 import { fingerprint } from "../fingerprint.js";
+import { sha256 } from "../hash.js";
 import { isLockfile, isMinifiedName, pathConfidenceFactor, roundConfidence } from "../rules/paths.js";
 import { inlineSuppression } from "../rules/suppress.js";
 import { redactSpans, type Span } from "./redact.js";
@@ -50,6 +51,27 @@ export function scanSecrets(path: string, text: string, rules: readonly SecretRu
     }
   }
   return findings;
+}
+
+/** Name, operator and the start of the value fit into it, so no match falls between two windows. */
+const WINDOW_OVERLAP = 200;
+
+/**
+ * Stands for the lines the generic rules skip for their length and in which
+ * they would have found something. Null when there are none.
+ */
+export function skippedLines(path: string, text: string, rules: readonly SecretRule[] = SECRET_RULES): string | null {
+  if (isLockfile(path) || isMinifiedName(path)) return null;
+  const long = text.split(/\r?\n/).filter((l) => l.length > GENERIC_MAX_LINE);
+  const generic = rules.filter((r) => r.generic);
+  const hidden = (line: string): boolean => {
+    for (let at = 0; at < line.length; at += GENERIC_MAX_LINE - WINDOW_OVERLAP) {
+      if (scanLine([line.slice(at, at + GENERIC_MAX_LINE)], 0, generic, path, true, new Set()).length > 0) return true;
+    }
+    return false;
+  };
+  const risky = long.filter(hidden);
+  return risky.length > 0 ? sha256(risky.join("\n")) : null;
 }
 
 function scanLine(lines: readonly string[], i: number, rules: readonly SecretRule[], path: string, genericAllowed: boolean, consumed: Set<number>): Hit[] {

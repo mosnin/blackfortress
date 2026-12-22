@@ -5,15 +5,17 @@
 // changed, and write a short report. An entry is written only after a scan
 // really ran; start and finish times and git HEAD are recorded, never
 // inferred. A finding that disappears from a scan whose owning scanner did
-// not run fully is reported as unconfirmed, not fixed.
+// not run fully, or did not read all of its file, is unconfirmed, not fixed.
 
 import { existsSync, readdirSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { compareScans, markStatus } from "../baseline.js";
 import { affectedVersions, SCHEMA_VERSION, type Finding, type PackageRef, type ScanResult } from "../model.js";
+import { sortFindings } from "../priority.js";
+import { catalogText } from "../report/util.js";
 import { runScan } from "../scan.js";
 import type { RoutineFindingRef, RoutineOptions, RoutineReport, RoutineVersionChange } from "./types.js";
-import { canonicalJsonLine, documentHashValid, errorMessage, findingRef, gitHead, kindFullyCovered, mdCell, readJson, sealDocument, writeFileAtomic } from "./util.js";
+import { canonicalJsonLine, documentHashValid, errorMessage, findingPath, findingRef, gitHead, leftOut, mdCell, readJson, sealDocument, settled, writeFileAtomic } from "./util.js";
 
 export const ROUTINE_SCHEMA = "blackfortress.routine.v1" as const;
 export const HISTORY_DIR = join(".blackfortress", "history");
@@ -31,6 +33,8 @@ export interface HistoryEntry {
   fixedHistory: string[];
   /** Findings of earlier runs that are gone but unconfirmed: still open until a run that covers them says otherwise. */
   carried?: Finding[];
+  /** For carried findings: what of their file no scanner took in full when they were last seen. */
+  carriedLeftOut?: Record<string, string>;
   scan: ScanResult;
   sha256: string;
 }
@@ -117,15 +121,22 @@ export async function runRoutine(opts: RoutineOptions): Promise<RoutineReport> {
   let unchanged = 0;
   let advisories: Finding[] = [];
   let versionChanges: RoutineVersionChange[] = [];
+  /** What the file of an earlier finding had left out when the finding was last seen. */
+  const leftOutBefore = (f: Finding): string | null | undefined => (prev!.entry.scan.findings.some((x) => x.fingerprint === f.fingerprint) ? leftOut(f.kind, findingPath(f), prev!.entry.scan.coverage) : prev!.entry.carriedLeftOut?.[f.fingerprint]);
   if (before) {
     const diff = compareScans(before, scan, history);
     added = diff.added;
     regressed = diff.regressed;
     unchanged = diff.unchanged.length;
-    fixed = diff.fixed.filter((f) => kindFullyCovered(f.kind, scan.coverage));
-    unconfirmed = diff.fixed.filter((f) => !kindFullyCovered(f.kind, scan.coverage));
-    versionChanges = diff.versionChanges.map((c) => {
-      const f = scan.findings.find((x) => x.fingerprint === c.fingerprint)!;
+    const isSettled = (f: Finding): boolean => {
+      const p = findingPath(f);
+      return settled(f.kind, p, scan.coverage, { gone: p !== undefined && !existsSync(join(root, p)), before: leftOutBefore(f) });
+    };
+    fixed = diff.fixed.filter(isSettled);
+    unconfirmed = diff.fixed.filter((f) => !fixed.includes(f));
+    const changes = new Map(diff.versionChanges.map((c) => [c.fingerprint, c]));
+    versionChanges = sortFindings(scan.findings.filter((f) => changes.has(f.fingerprint))).map((f) => {
+      const c = changes.get(f.fingerprint)!;
       return { ...findingRef(f), resolved: c.resolved, introduced: c.introduced };
     });
     advisories = newlyPublishedAdvisories(added, before);
@@ -136,7 +147,8 @@ export async function runRoutine(opts: RoutineOptions): Promise<RoutineReport> {
   for (const f of fixed) history.add(f.fingerprint);
   const fixedHistory = [...history].filter((fp) => !present.has(fp)).sort();
 
-  const refs = (list: readonly Finding[]): RoutineFindingRef[] => list.map(findingRef);
+  const refs = (list: readonly Finding[]): RoutineFindingRef[] => sortFindings([...list]).map(findingRef);
+  const carriedLeftOut = Object.fromEntries(unconfirmed.flatMap((f) => (typeof leftOutBefore(f) === "string" ? [[f.fingerprint, leftOutBefore(f) as string]] : [])));
   const entry = sealDocument<HistoryEntry>({
     schema: ROUTINE_SCHEMA,
     startedAt,
@@ -146,6 +158,7 @@ export async function runRoutine(opts: RoutineOptions): Promise<RoutineReport> {
     diff: { added: refs(added), fixed: refs(fixed), regressed: refs(regressed), unconfirmed: refs(unconfirmed), newAdvisories: refs(advisories), versionChanges, unchanged },
     fixedHistory,
     ...(unconfirmed.length > 0 ? { carried: unconfirmed } : {}),
+    ...(Object.keys(carriedLeftOut).length > 0 ? { carriedLeftOut } : {}),
     scan,
     sha256: "",
   });
@@ -184,7 +197,7 @@ function section(lines: string[], title: string, list: readonly RoutineFindingRe
     return;
   }
   lines.push("| Severity | Rule | Where | Fingerprint |", "|---|---|---|---|");
-  for (const f of list) lines.push(`| ${f.severity} | ${mdCell(f.ruleId)} | ${mdCell(f.package ?? f.path ?? "")} | \`${f.fingerprint}\` |`);
+  for (const f of list) lines.push(`| ${f.severity}${f.exploited ? ", exploited" : ""} | ${mdCell(f.ruleId)} | ${mdCell(f.package ?? f.path ?? "")} | \`${f.fingerprint}\` |`);
   lines.push("");
 }
 
@@ -201,6 +214,8 @@ export function routineMarkdown(r: RoutineReport, entryName: string): string {
   lines.push(`- Coverage: ${r.scan.coverage.map((c) => `${c.scanner} ${c.status}`).join(", ")}`);
   lines.push(`- Unchanged findings: ${r.unchanged}`, "");
   if (r.verdict === "hold") lines.push("Coverage was incomplete: a clean result from this run proves nothing about the parts that were not scanned.", "");
+  const catalog = catalogText(r.scan.inputs.prioritization?.exploited);
+  if (catalog !== "") lines.push(mdCell(catalog, 600), "");
   section(lines, "Regressed", r.regressed);
   section(lines, "New", r.added);
   section(lines, "Newly published advisories on unchanged packages", r.newAdvisories);
@@ -210,7 +225,7 @@ export function routineMarkdown(r: RoutineReport, entryName: string): string {
     lines.push("");
   }
   section(lines, "Fixed", r.fixed);
-  section(lines, "Gone but unconfirmed (owning scanner did not run fully)", r.unconfirmed);
+  section(lines, "Gone but unconfirmed (the scanner did not run fully, or did not read all of the file)", r.unconfirmed);
   if (r.notes.length > 0) {
     lines.push("## Notes", "");
     for (const n of r.notes) lines.push(`- ${mdCell(n, 400)}`);

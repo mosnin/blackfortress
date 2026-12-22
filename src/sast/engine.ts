@@ -5,6 +5,7 @@
 
 import { SEVERITY_ORDER, type Finding } from "../model.js";
 import { fingerprint } from "../fingerprint.js";
+import { sha256 } from "../hash.js";
 import { lexLines, type LexedLine } from "../rules/lexer.js";
 import { pathConfidenceFactor, roundConfidence } from "../rules/paths.js";
 import { inlineSuppression } from "../rules/suppress.js";
@@ -23,6 +24,30 @@ export function scanCode(path: string, text: string, rules: readonly CodeRule[] 
   const lang = detectLanguage(path, firstLine);
   if (!lang) return [];
   return scanCodeAs(path, text, lang, rules);
+}
+
+/** Long enough for what the rules look for, so that no match falls between two windows. */
+const WINDOW_OVERLAP = 300;
+
+/**
+ * Stands for the lines scanCode skips for their length and in which a rule
+ * could have found something. Null when there are none. The lines are read in
+ * windows, which keeps the work linear for minified files.
+ */
+export function skippedLines(path: string, text: string, rules: readonly CodeRule[] = CODE_RULES): string | null {
+  if (!text.split("\n").some((l) => l.length > MAX_LINE_LENGTH)) return null;
+  const lang = detectLanguage(path, text.slice(0, 200).split("\n", 1)[0]);
+  const applicable = lang ? rules.filter((r) => r.languages.includes(lang) && (!r.fileRequires || r.fileRequires.test(text))) : [];
+  if (!lang || applicable.length === 0) return null;
+  const risky = lexLines(text, lang).filter((l) => l.raw.length > MAX_LINE_LENGTH && applicable.some((r) => hits(r, l)));
+  return risky.length > 0 ? sha256(risky.map((l) => l.raw).join("\n")) : null;
+}
+
+function hits(rule: CodeRule, line: LexedLine): boolean {
+  for (let at = 0; at < line.code.length; at += MAX_LINE_LENGTH - WINDOW_OVERLAP) {
+    for (const m of line.code.slice(at, at + MAX_LINE_LENGTH).matchAll(rule.trigger)) if (line.inString[at + m.index] !== 1) return true;
+  }
+  return false;
 }
 
 /** Scans text as the given language. */

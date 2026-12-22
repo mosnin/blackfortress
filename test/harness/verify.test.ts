@@ -11,6 +11,7 @@ import { strictestSeverity, verifyFix, weakenedCoverage } from "../../src/harnes
 import { computeResultSha256 } from "../../src/baseline.js";
 import type { PackageRef, ScanResult } from "../../src/model.js";
 import type { IgnoreRule } from "../../src/policy.js";
+import { sastScanner } from "../../src/sast/index.js";
 import { createScaScanner } from "../../src/sca/index.js";
 import { startStub } from "../sca/osv-stub.js";
 import { documentHashValid, git } from "../../src/harness/util.js";
@@ -371,11 +372,12 @@ const twoLine = (versions: [string, string?][]): PackageRef => ({ ecosystem: "np
 test("a known finding that now covers more installed versions is rejected; one that only moved is noted", async () => {
   const root = tempRepo({ "package-lock.json": "{}\n", "a.js": "x(VULN-AAA);\n" });
   const id = "GHSA-test-test-test";
+  const outside = tempRepo();
   const state = { packages: [] as PackageRef[], advisories: [{ id, pkg: twoLine([["1.0.0"]]) }] };
   try {
     const hooks = () => hooksWith([markerScanner(), stubSca(state)]);
     const before = await runScan(root, {}, hooks());
-    const baseline = join(tempRepo(), "baseline.json");
+    const baseline = join(outside, "baseline.json");
     writeFileSync(baseline, JSON.stringify(before));
     const targets = before.findings.filter((f) => f.kind === "code").map((f) => f.fingerprint);
     writeFiles(root, { "a.js": "fine();\n" });
@@ -390,6 +392,7 @@ test("a known finding that now covers more installed versions is rejected; one t
     assert.ok(moved.notes.some((n) => n.includes("now installed at 1.0.1 instead of 1.0.0")), moved.notes.join());
   } finally {
     cleanup(root);
+    cleanup(outside);
   }
 });
 
@@ -407,5 +410,46 @@ test("malware that is gone from the lockfile still leaves a warning", async () =
     assert.ok(r.notes.some((n) => /mal-synthetic was a known malicious package.*rotate/s.test(n)), r.notes.join("\n"));
   } finally {
     cleanup(root);
+  }
+});
+
+test("hold: the finding is gone, but part of its file was not examined", async () => {
+  const code = (pad: string): Record<string, string> => ({ "a.js": `const cp = require('child_process');\n${pad}cp.exec('ls ' + req.query.x);\n` });
+  const root = tempRepo(code(""));
+  try {
+    const pin = await takeBaseline(root, [sastScanner]);
+    const verify = () => verifyFix({ root, baseline: BASELINE, baselineSha256: pin, scanHooks: hooksWith([sastScanner]) });
+    writeFiles(root, code(";".repeat(1100)));
+    const r = await verify();
+    assert.equal(r.verdict, "hold", r.reasons.join("; "));
+    assert.match(r.reasons.join(), /a\.js was not examined in full \(lines too long for code rules\)/);
+    writeFiles(root, { "a.js": "fine();\n" });
+    assert.notEqual((await verify()).targets[0]!.outcome, "unconfirmed");
+  } finally {
+    cleanup(root);
+  }
+});
+
+test("hold: a lockfile that an old ignore accepts as unread confirms no fix", async () => {
+  const id = "GHSA-aaaa-bbbb-cccc";
+  const stub = await startStub({ query: (q) => ({ vulns: q.package.name === "evil" ? [{ id }] : [] }), vulns: { [id]: { id, summary: "x", database_specific: { severity: "CRITICAL" }, affected: [{ package: { ecosystem: "npm", name: "evil" }, versions: ["1.0.0"] }] } } });
+  const lock = JSON.stringify({ lockfileVersion: 3, packages: { "": { dependencies: { evil: "1.0.0" } }, "node_modules/evil": { version: "1.0.0" } } });
+  const root = tempRepo({ "package-lock.json": lock, "package.json": JSON.stringify({ dependencies: { evil: "1.0.0" } }), ".blackfortress.json": JSON.stringify({ ignores: [{ ruleId: "BF-SCA-NOT-READ", path: "**", reason: "kept elsewhere", expires: "2099-01-01" }] }) });
+  const outside = tempRepo();
+  try {
+    const hooks = () => hooksWith([createScaScanner({ baseUrl: stub.url })]);
+    const scanOptions = { cacheDir: join(outside, "cache") };
+    const before = await runScan(root, scanOptions, hooks());
+    assert.ok(before.findings.some((f) => f.ruleId === id));
+    const baseline = join(outside, "baseline.json");
+    writeFileSync(baseline, JSON.stringify(before));
+    writeFiles(root, { "package-lock.json": lock.slice(0, -5) });
+    const r = await verifyFix({ root, baseline, baselineSha256: before.resultSha256, evidenceRoot: outside, scanOptions, scanHooks: hooks() });
+    assert.equal(r.verdict, "hold", r.reasons.join("; "));
+    assert.equal(r.targets.find((t) => t.ruleId === id)!.outcome, "unconfirmed");
+  } finally {
+    cleanup(root);
+    cleanup(outside);
+    await stub.close();
   }
 });

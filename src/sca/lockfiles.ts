@@ -594,7 +594,7 @@ function pnpmDepVersion(v: YamlValue | undefined): string | undefined {
 }
 
 /** pnpm 11 and later may put a second document, holding pnpm itself and config dependencies, before the project's own. */
-function yamlDocuments(text: string): string[] {
+export function yamlDocuments(text: string): string[] {
   return text
     .replace(/^\uFEFF/, "")
     .split(/^---[ \t]*\r?$/m)
