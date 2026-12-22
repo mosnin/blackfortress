@@ -306,6 +306,37 @@ export function describeBroken(e: BrokenEdge): string {
   return `${e.from} needs ${e.name} ${e.spec}, ${e.got === null ? "which is missing" : `not ${e.got}`}`;
 }
 
+/**
+ * The versions of `name` that the dependents of its copy at `version` use in
+ * `after`; empty when the copy just went away. A dependent that is not there
+ * any more is followed the same way to what took its place. Undefined when
+ * the lockfile does not say who used the copy.
+ */
+export function movedTo(before: LockModel, after: LockModel, name: string, version: string): string[] | undefined {
+  const idOf = (e: LockEdge): string => `${e.name}@${e.version}`;
+  const users = new Map<string, LockEdge[]>();
+  for (const e of before.edges) users.set(idOf(e), [...(users.get(idOf(e)) ?? []), e]);
+  const uses = new Map<string, LockEdge[]>();
+  for (const e of after.edges) uses.set(`${e.from}\0${e.alias}`, [...(uses.get(`${e.from}\0${e.alias}`) ?? []), e]);
+  const there = new Set(after.edges.flatMap((e) => [e.from, idOf(e)]));
+  const known = new Map<string, Set<string>>();
+  /** What the dependents of a copy have in its place. */
+  const replaced = (id: string): Set<string> => {
+    const seen = known.get(id);
+    if (seen) return seen;
+    const out = new Set<string>();
+    known.set(id, out); // a cycle adds nothing
+    for (const u of users.get(id) ?? []) {
+      // A manifest is nobody's dependency and stays what it is.
+      const now = there.has(u.from) || !users.has(u.from) ? [u.from] : replaced(u.from);
+      for (const from of now) for (const e of uses.get(`${from}\0${u.alias}`) ?? []) if (e.name === u.name) out.add(idOf(e));
+    }
+    return out;
+  };
+  const id = `${name}@${version}`;
+  return users.has(id) ? [...replaced(id)].map((x) => x.slice(name.length + 1)).sort(compareSemver) : undefined;
+}
+
 export interface EdgeMove {
   from: string;
   was: string;
@@ -402,8 +433,9 @@ export interface LockDelta {
   removed: string[];
 }
 
-export function lockDelta(before: LockModel, after: LockModel, except: string): LockDelta {
-  const list = (m: LockModel): Set<string> => new Set([...m.packages].flatMap(([n, vs]) => (n === except ? [] : [...vs].map((v) => `${n}@${v}`))));
+export function lockDelta(before: LockModel, after: LockModel, except: string | ReadonlySet<string>): LockDelta {
+  const skip = typeof except === "string" ? new Set([except]) : except;
+  const list = (m: LockModel): Set<string> => new Set([...m.packages].flatMap(([n, vs]) => (skip.has(n) ? [] : [...vs].map((v) => `${n}@${v}`))));
   const a = list(before);
   const b = list(after);
   return { added: [...b].filter((x) => !a.has(x)).sort(), removed: [...a].filter((x) => !b.has(x)).sort() };

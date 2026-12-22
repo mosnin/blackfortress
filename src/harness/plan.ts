@@ -10,6 +10,7 @@ import { sha256 } from "../hash.js";
 import { affectedVersions, SEVERITY_ORDER, type AffectedVersion, type Finding, type Location, type ScanResult, type Severity } from "../model.js";
 import { POLICY_FILE } from "../policy.js";
 import { compareVersions } from "../sca/version.js";
+import { isMaliciousAdvisory, maliciousFix } from "../sca/malicious.js";
 import { combinedFix, managerFor, upgradeCommands } from "../sca/fix.js";
 import type { FixPlan } from "./types.js";
 import { exists, findingPath, posixDirname, posixJoin } from "./util.js";
@@ -28,10 +29,11 @@ const SIBLING_MANIFESTS: Record<string, string[]> = {
   "go.sum": ["go.mod"],
   "Cargo.lock": ["Cargo.toml"],
   "Gemfile.lock": ["Gemfile"],
+  "gems.locked": ["gems.rb"],
   "composer.lock": ["composer.json"],
 };
 
-const KIND_ORDER: Record<FixPlan["kind"], number> = { "rotate-secret": 0, upgrade: 1, edit: 2, "replace-license": 3, policy: 4 };
+const KIND_ORDER: Record<FixPlan["kind"], number> = { remove: 0, "rotate-secret": 1, upgrade: 2, edit: 3, "replace-license": 4, policy: 5 };
 
 /**
  * Builds fix plans for every active (not suppressed) finding in `result`.
@@ -53,7 +55,7 @@ export function planFixes(result: ScanResult, root: string): FixPlan[] {
     else if (f.kind === "policy") plans.push(policyPlan(f));
     else plans.push(editPlan(f));
   }
-  for (const group of byPackage.values()) plans.push(upgradePlan(group, root));
+  for (const group of byPackage.values()) plans.push(group.some(isMaliciousAdvisory) ? removePlan(group, root) : upgradePlan(group, root));
   return plans.sort(comparePlans);
 }
 
@@ -92,6 +94,50 @@ function verifySteps(fingerprints: readonly string[]): string[] {
   ];
 }
 
+/** The lockfile and the manifests that change together with it. */
+function lockAndManifests(manifest: string, root: string): string[] {
+  const files = new Set([manifest]);
+  for (const sib of SIBLING_MANIFESTS[manifest.slice(manifest.lastIndexOf("/") + 1)] ?? []) {
+    const p = posixJoin(posixDirname(manifest), sib);
+    if (exists(root, p)) files.add(p);
+  }
+  return [...files].sort();
+}
+
+/** Known malware. No version of the package is a remedy, and a clean lockfile does not undo an install. */
+function removePlan(group: Finding[], root: string): FixPlan {
+  const bad = group.filter(isMaliciousAdvisory);
+  const pkg = bad[0]!.package!;
+  const fps = [...new Set(group.map((f) => f.fingerprint))].sort();
+  const { versions } = combineVersions(group);
+  const affected = versions.map(({ targetVersion: _none, ...v }) => v);
+  const chain = pkg.path && pkg.path.length > 1 ? ` (${pkg.path.join(" > ")})` : "";
+  return {
+    id: planId(fps),
+    kind: "remove",
+    title: `Remove ${pkg.name}, a known malicious package (${pkg.manifest})`,
+    severity: maxSeverity(group),
+    fingerprints: fps,
+    ruleIds: [...new Set(group.map((f) => f.ruleId))].sort(),
+    package: { ecosystem: pkg.ecosystem, name: pkg.name, manifest: pkg.manifest, currentVersions: affected.map((v) => v.version), versions: affected },
+    locations: [{ path: pkg.manifest }],
+    steps: [
+      "Do not install this project's dependencies until the package is gone.",
+      maliciousFix({ ...pkg, affected }).summary,
+      `Remove it from the manifests, or remove or replace the dependency that brings it in${chain}, and let the package manager write the lockfile with lifecycle scripts off.`,
+      "Find out where it was installed: developer machines, CI jobs, images and caches. Rebuild those instead of cleaning them.",
+      "Rotate every credential that was readable there, and check the providers' access logs since the first install.",
+    ],
+    commands: [],
+    workingDirectory: posixDirname(pkg.manifest),
+    filesExpectedToChange: lockAndManifests(pkg.manifest, root),
+    verification: [...verifySteps(fps), "A verified result covers the lockfile only. It says nothing about machines that installed the package."],
+    automatable: false,
+    requiresHuman: true,
+    notes: ["No upgrade is proposed: another version of a package known to be hostile is not a fix, and bf fix skips it."],
+  };
+}
+
 function upgradePlan(group: Finding[], root: string): FixPlan {
   const first = group[0]!;
   const pkg = first.package!;
@@ -107,11 +153,7 @@ function upgradePlan(group: Finding[], root: string): FixPlan {
   const direct = versions.some((v) => v.direct === true) ? true : versions.every((v) => v.direct === false) ? false : undefined;
   const dir = posixDirname(pkg.manifest);
   const lockName = pkg.manifest.slice(pkg.manifest.lastIndexOf("/") + 1);
-  const files = new Set<string>([pkg.manifest]);
-  for (const sib of SIBLING_MANIFESTS[lockName] ?? []) {
-    const p = posixJoin(dir, sib);
-    if (exists(root, p)) files.add(p);
-  }
+  const files = lockAndManifests(pkg.manifest, root);
   const notes: string[] = [];
   let commands: string[] = [];
   if (target !== undefined) {
@@ -134,7 +176,7 @@ function upgradePlan(group: Finding[], root: string): FixPlan {
   if (target !== undefined) {
     steps.push(`Upgrade ${pkg.name} from ${several ? moves : `${currentVersions.join(", ")} to ${target}`} in ${pkg.manifest}${dir !== "." ? ` (run commands in ${dir})` : ""}.`);
     steps.push(commands.length > 0 ? "Run the commands below on a branch; do not edit the lockfile by hand." : "Work on a branch and let the package manager regenerate the lockfile; do not edit it by hand.");
-    steps.push(`Check the diff touches only: ${[...files].sort().join(", ")}.`);
+    steps.push(`Check the diff touches only: ${files.join(", ")}.`);
     steps.push("Read the changelog between the current and target versions for breaking changes, then run the project's tests.");
   } else {
     steps.push(`No upgrade resolves every advisory on ${pkg.name}. Replace it or ask a person to accept the risk.`);
@@ -151,7 +193,7 @@ function upgradePlan(group: Finding[], root: string): FixPlan {
     steps,
     commands,
     workingDirectory: dir,
-    filesExpectedToChange: [...files].sort(),
+    filesExpectedToChange: files,
     verification: verifySteps(fps),
     automatable: target !== undefined && missing.length === 0 && commands.length > 0,
     requiresHuman: target === undefined || missing.length > 0,

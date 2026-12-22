@@ -141,7 +141,7 @@ export function managerFor(manifest: string, lockText?: string): PackageManager 
   if (/^requirements[^/]*\.txt$/i.test(base)) return "pip";
   if (base === "go.mod" || base === "go.sum") return "go";
   if (base === "Cargo.lock") return "cargo";
-  if (base === "Gemfile.lock") return "bundler";
+  if (base === "Gemfile.lock" || base === "gems.locked") return "bundler";
   if (base === "composer.lock") return "composer";
   return undefined;
 }

@@ -27,6 +27,7 @@ node dist/cli.js verify /path/to/repo --pin <resultSha256> --run-commands  # pro
 ```sh
 bf fix --dry-run                  # the plan
 bf fix                            # one verified local branch per package, npm and pnpm
+bf fix --group lockfile           # all updates that hold up, on one branch per lockfile
 bf fix --package lodash --open-pr # push that branch and open a draft pull request
 ```
 
@@ -120,7 +121,7 @@ To compare it with osv-scanner and gitleaks on your own repositories, run `npm r
 ```
 
 - `failOn`: critical, high (default), medium, low or info.
-- `exclude`: globs never scanned, on top of `.git`, `node_modules`, `vendor`, `dist`, `build`, `.venv`, `target`, `.blackfortress` and `.gitignore` matches. Lockfiles are scanned even when `.gitignore` matches them; policy excludes and the built-in skipped directories still apply to lockfiles. Files that git tracks inside the built-in skipped directories are still checked for secrets (only for secrets). Report and JSON output count what was not scanned (`inputs.notScanned`).
+- `exclude`: globs never scanned, on top of `.git`, `node_modules`, `vendor`, `dist`, `build`, `.venv`, `target`, `.blackfortress` and `.gitignore` matches. `.gitignore` applies neither to lockfiles nor to files git tracks. Files that git tracks inside the built-in skipped directories are still checked for secrets, and lockfiles there for vulnerable packages. Excluding a lockfile, or a manifest whose dependencies nothing pins, holds the scan until an ignore accepts it. Report and JSON output count what was not scanned (`inputs.notScanned`).
 - `ignores`: each needs a `fingerprint`, `ruleId` or `path` glob, a `reason`, and an `expires` date. Expired ignores stop applying and become a policy finding; an ignore longer than 365 days is flagged. Add them with `bf ignore`, which refuses an expiry more than 365 days away.
 - `licenses.deny` and `licenses.allow`: SPDX ids. The default deny list covers AGPL, SSPL, BUSL and non-commercial Creative Commons licenses.
 - `scanners.disable`: any of sca, secrets, sast, config, license. A disabled scanner shows as `skipped` in coverage.

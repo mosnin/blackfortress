@@ -12,11 +12,12 @@ The harness turns scan results into work an agent can do safely, and refuses to 
 
 ## Fix plans (`planFixes(result, root)`)
 
-Only active findings are planned; suppressed ones are skipped. Plans are sorted by severity, then rotations first, then upgrades, edits, license and policy items.
+Only active findings are planned; suppressed ones are skipped. Plans are sorted by severity, then removals of known malware first, then rotations, upgrades, edits, license and policy items.
 
 | Kind | Grouping | Contents | Automatable |
 |---|---|---|---|
 | `upgrade` | One per (manifest, ecosystem, package). Every advisory on that package in that manifest is folded in. | Target: the highest `fix.targetVersion` across the grouped advisories (compared with the ecosystem's version rules), so one upgrade clears all of them. When versions on several release lines are installed, each has its own target in `package.versions`. Package manager commands, the working directory, and the files expected to change: the lockfile plus its sibling manifest when it exists (package.json, pyproject.toml, Cargo.toml, go.mod, Gemfile, composer.json, Pipfile). | Yes when every advisory has a fixed version and a command is known. |
+| `remove` | One per (manifest, ecosystem, package) with a known-malware (`MAL-`) advisory. | Remove the package or what brings it in, find where it was installed, rebuild those machines, rotate credentials. No target version and no commands: another version is not a remedy. | Never. `requiresHuman` is true. |
 | `rotate-secret` | One per secret finding. | Rotate at the provider (a person), remove from code, load from the environment or a secret manager, document the variable name, purge history with a rewrite tool, check access logs. | Never. `requiresHuman` is true. |
 | `edit` | One per code or configuration finding. | The rule's remediation, the location, and a reminder that ignores and `bf-ignore` comments are not fixes. | As the rule says (`fix.automatable`). |
 | `replace-license` | One per license finding. | Replace the dependency, or have a person change the license policy. | Never. |
@@ -24,7 +25,7 @@ Only active findings are planned; suppressed ones are skipped. Plans are sorted 
 
 Plans never contain snippets, so a secret cannot leak through a plan.
 
-For npm and pnpm dependencies, `bf fix` does the whole loop on its own: see [FIX.md](FIX.md).
+For npm and pnpm dependencies, `bf fix` does the whole loop on its own, per package or per lockfile: see [FIX.md](FIX.md).
 
 ## Fix verification (`verifyFix(opts)`)
 
@@ -37,9 +38,10 @@ Checks, in order. Any **rejection** makes the verdict `rejected`; otherwise any 
 | The baseline's `resultSha256` matches its content. | Reject: the baseline was edited. |
 | The baseline matches the pin, when one is given. | Reject: a swapped baseline. Without a pin: hold when the baseline file is inside the scanned tree (anyone who can edit the tree can rewrite and re-seal it); a note otherwise. The MCP `verify_fix` tool pins to the result of the last `scan_repository` call in the same server session. |
 | Each target is absent from the re-scan. | Reject when still present. |
+| A target was a known malicious package and is gone. | Note: machines that installed it are still exposed. |
 | A target is present but suppressed (policy ignore or inline `bf-ignore`). | Reject: "suppressed instead of fixed". |
 | A target is absent, but its file still exists and is no longer scanned (new exclude, new `.gitignore` entry, padded past the size limit). | Reject: "hidden instead of fixed". |
-| A target is absent, but the scanner that finds it did not run fully. | Hold: unconfirmed. |
+| A target is absent, but the scanner that finds it did not run fully. | Hold: unconfirmed. Only a note when all that is missing are dependency files that were unread in the baseline too, did not change since, and are not the file of the target. |
 | No new active finding at or above `failOn`. | Reject for each new one. |
 | New active findings below `failOn`. | Note for each, up to 20. |
 | A known finding covers vulnerable versions it did not cover before. | Reject when it is at or above `failOn` and more versions came than went; otherwise a note. |
@@ -47,7 +49,8 @@ Checks, in order. Any **rejection** makes the verdict `rejected`; otherwise any 
 | Coverage of any scanner is worse than in the baseline (ran > partial > skipped > failed). | Hold. |
 | No protected test file was deleted, compared with `baseRef` (`git diff --diff-filter=D`). | Reject per deleted file. |
 | `verify.commands` in the policy equal the ones committed at `baseRef`. | Reject: a person must commit policy changes first. |
-| No scanner disable and no exclude glob was added to the policy compared with `baseRef` (a new, untracked policy file counts). | Reject: a person must commit policy changes first. |
+| No scanner disable, no exclude glob and no ignore that accepts unread files (`BF-SCA-NOT-READ`, or a path alone) was added to the policy or renewed compared with `baseRef` (a new, untracked policy file counts). | Reject: a person must commit policy changes first. |
+| A dependency target is absent because its lockfile is gone, and no manifest there declares dependencies that nothing pins. | Hold: "gone together with the lockfile". |
 | With `runCommands`, each `verify.commands` entry exits 0. | Reject on a non-zero exit, hold on a timeout. |
 
 Protected files: `test/**`, `tests/**`, `__tests__/**`, `spec/**`, `*.test.*`, `*.spec.*`, `*_test.go`, `test_*.py`, `*_test.py`, `*Test.java`, plus `verify.protect` from the current policy and from the policy at `baseRef`. Each glob is matched against the path and every trailing part of it, so `test/**` also covers `packages/api/test/x.js`.

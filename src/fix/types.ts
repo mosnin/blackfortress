@@ -15,6 +15,17 @@ export type NodeManager = "npm" | "pnpm";
 /** "planned" appears only in dry runs. */
 export type FixStatus = "fixed" | "proposed-unverified" | "skipped" | "rejected" | "planned";
 
+/**
+ * Why something was not done, for callers that act on it:
+ * "stale-base": the branch or pull request starts from another base commit.
+ * "branch-taken": the branch exists with content this run did not produce.
+ * "pr-modified": the open pull request holds commits this tool did not push.
+ * "pr-open": an open pull request for the lockfile covers another selection.
+ * "declined": a person closed the pull request for the same advisories.
+ * "malicious": the package is known malware, which no upgrade remedies.
+ */
+export type FixReasonCode = "stale-base" | "branch-taken" | "pr-modified" | "pr-open" | "declined" | "malicious";
+
 export interface PullRequestOptions {
   /** Git remote to push to. Default "origin". */
   remote?: string;
@@ -31,7 +42,9 @@ export interface FixOptions {
   packages?: string[];
   /** Lowest severity that selects a package. Default: the baseline's failOn. */
   severity?: Severity;
-  /** Attempt at most this many groups, most severe first. */
+  /** One branch per lockfile with every fix that verifies, instead of one per package. */
+  group?: "lockfile";
+  /** Attempt at most this many packages, most severe first. */
   max?: number;
   allowMajor?: boolean;
   /** Commit the fix starts from. Default HEAD. */
@@ -57,6 +70,8 @@ export interface VersionMove {
   from: string;
   /** Smallest fixed version for that line; absent when none is published. */
   target?: string;
+  /** What the packages that used this copy use now. Empty: the copy is gone. Only on branches that exist, and only when the lockfile tells. */
+  to?: string[];
   direct?: boolean;
 }
 
@@ -85,12 +100,36 @@ export interface FixPullRequest {
   error?: string;
 }
 
+/** One package of a lockfile group. Its fields mean what they mean on a result for a single package. */
+export interface FixMember {
+  package: string;
+  /** "fixed" when none of `advisories` is left on the group's branch. */
+  status: FixStatus;
+  reasons: string[];
+  reasonCode?: FixReasonCode;
+  notes: string[];
+  severity: Severity;
+  advisories: AdvisoryRef[];
+  moves: VersionMove[];
+  /** Installed versions after the fix, per manifest. Only on branches that exist. */
+  versionsAfter?: Record<string, string[]>;
+}
+
 export interface FixGroupResult {
+  /** The package; for a lockfile group, the lockfile. */
   package: string;
   ecosystem: "npm" | string;
   status: FixStatus;
   /** Why the status is not "fixed". */
   reasons: string[];
+  /** Set for the refusals a caller may want to act on. */
+  reasonCode?: FixReasonCode;
+  /** Set when the result covers a whole lockfile. */
+  group?: "lockfile";
+  /** Every selected package of the lockfile, fixed or not. Only with `group`; its status is about the ones that were fixed. */
+  members?: FixMember[];
+  /** Selected packages of the lockfile that --max left out. Only with `group`. */
+  notAttempted?: FixMember[];
   notes: string[];
   severity: Severity;
   manifests: string[];

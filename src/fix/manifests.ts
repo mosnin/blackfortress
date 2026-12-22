@@ -96,6 +96,13 @@ export class ProjectFiles {
     if (out !== text) this.write(e.file, out);
   }
 
+  /** What a file has now at the place an edit names. */
+  value(file: string, at: string): string | undefined {
+    const text = this.read(file);
+    if (text === null) return undefined;
+    return getJsonString(file.endsWith(WORKSPACE_YAML) ? parseWorkspaceYaml(text) : parseJsonText(text), at.split(" > "));
+  }
+
   /** Makes edits that are not part of the fix. The returned function puts the files back. */
   transient(edits: readonly ManifestEdit[]): () => void {
     const saved = new Map<string, string>();
@@ -408,19 +415,30 @@ function without(o: Obj, keys: readonly string[]): Obj {
   return Object.fromEntries(Object.entries(o).filter(([k]) => !keys.includes(k)));
 }
 
-function compareMaps(where: string, before: unknown, after: unknown, pkg: string, isPkg: (key: string, value: unknown) => boolean, mayAdd: boolean, problems: string[]): void {
+function compareMaps(where: string, before: unknown, after: unknown, owner: (key: string, value: unknown) => string | undefined, mayAdd: boolean, problems: string[]): void {
   const b = asObj(before);
   const a = asObj(after);
   for (const k of new Set([...Object.keys(b), ...Object.keys(a)])) {
     const x = Object.prototype.hasOwnProperty.call(b, k) ? b[k] : undefined;
     const y = Object.prototype.hasOwnProperty.call(a, k) ? a[k] : undefined;
     if (canonicalJson({ v: x }) === canonicalJson({ v: y })) continue;
-    if ((x === undefined && !mayAdd) || y === undefined || !isPkg(k, x ?? y) || !safeSpec(y, pkg)) problems.push(`unexpected change in ${where} at ${k}`);
+    const pkg = owner(k, x ?? y);
+    if ((x === undefined && !mayAdd) || y === undefined || pkg === undefined || !safeSpec(y, pkg)) problems.push(`unexpected change in ${where} at ${k}`);
   }
 }
 
-/** Everything a fix for `pkg` changed in a package.json beyond versions of `pkg`. */
-export function packageJsonProblems(file: string, before: string, after: string, pkg: string): string[] {
+/** Which of the updated packages an entry of a dependency or override list is about. */
+function owners(pkg: string | readonly string[]): { declares: (k: string, v: unknown) => string | undefined; selects: (k: string) => string | undefined } {
+  const all = new Set(typeof pkg === "string" ? [pkg] : pkg);
+  const known = (name: string): string | undefined => (all.has(name) ? name : undefined);
+  return {
+    declares: (k, v) => known(typeof v === "string" ? (aliasSpec(v)?.name ?? k) : k),
+    selects: (k) => known(selectorTarget(k)),
+  };
+}
+
+/** Everything a fix for `pkg` (one package or several) changed in a package.json beyond their versions. */
+export function packageJsonProblems(file: string, before: string, after: string, pkg: string | readonly string[]): string[] {
   const problems: string[] = [];
   let b: Obj;
   let a: Obj;
@@ -434,17 +452,16 @@ export function packageJsonProblems(file: string, before: string, after: string,
   if (canonicalJson({ ...without(b, maps), pnpm: without(asObj(b["pnpm"]), ["overrides"]) }) !== canonicalJson({ ...without(a, maps), pnpm: without(asObj(a["pnpm"]), ["overrides"]) })) {
     problems.push(`${file} changed outside its dependency and override lists`);
   }
-  const declares = (k: string, v: unknown): boolean => (typeof v === "string" ? (aliasSpec(v)?.name ?? k) : k) === pkg;
-  const selects = (k: string): boolean => selectorTarget(k) === pkg;
-  for (const s of SECTIONS) compareMaps(`${file} ${s}`, b[s], a[s], pkg, declares, false, problems);
-  compareMaps(`${file} overrides`, b["overrides"], a["overrides"], pkg, selects, true, problems);
-  compareMaps(`${file} resolutions`, b["resolutions"], a["resolutions"], pkg, selects, false, problems);
-  compareMaps(`${file} pnpm.overrides`, asObj(b["pnpm"])["overrides"], asObj(a["pnpm"])["overrides"], pkg, selects, true, problems);
+  const { declares, selects } = owners(pkg);
+  for (const s of SECTIONS) compareMaps(`${file} ${s}`, b[s], a[s], declares, false, problems);
+  compareMaps(`${file} overrides`, b["overrides"], a["overrides"], selects, true, problems);
+  compareMaps(`${file} resolutions`, b["resolutions"], a["resolutions"], selects, false, problems);
+  compareMaps(`${file} pnpm.overrides`, asObj(b["pnpm"])["overrides"], asObj(a["pnpm"])["overrides"], selects, true, problems);
   return problems;
 }
 
 /** The same check for pnpm-workspace.yaml. */
-export function workspaceYamlProblems(file: string, before: string, after: string, pkg: string): string[] {
+export function workspaceYamlProblems(file: string, before: string, after: string, pkg: string | readonly string[]): string[] {
   const problems: string[] = [];
   let b: YamlMap;
   let a: YamlMap;
@@ -457,10 +474,10 @@ export function workspaceYamlProblems(file: string, before: string, after: strin
   }
   const maps = ["overrides", "catalog", "catalogs"];
   if (canonicalJson(without(b, maps)) !== canonicalJson(without(a, maps))) problems.push(`${file} changed outside its overrides and catalogs`);
-  const declares = (k: string, v: unknown): boolean => (typeof v === "string" ? (aliasSpec(v)?.name ?? k) : k) === pkg;
-  compareMaps(`${file} overrides`, b["overrides"], a["overrides"], pkg, (k) => selectorTarget(k) === pkg, true, problems);
-  compareMaps(`${file} catalog`, b["catalog"], a["catalog"], pkg, declares, false, problems);
+  const { declares, selects } = owners(pkg);
+  compareMaps(`${file} overrides`, b["overrides"], a["overrides"], selects, true, problems);
+  compareMaps(`${file} catalog`, b["catalog"], a["catalog"], declares, false, problems);
   const names = new Set([...Object.keys(asObj(b["catalogs"])), ...Object.keys(asObj(a["catalogs"]))]);
-  for (const n of names) compareMaps(`${file} catalogs.${n}`, asObj(b["catalogs"])[n], asObj(a["catalogs"])[n], pkg, declares, false, problems);
+  for (const n of names) compareMaps(`${file} catalogs.${n}`, asObj(b["catalogs"])[n], asObj(a["catalogs"])[n], declares, false, problems);
   return problems;
 }

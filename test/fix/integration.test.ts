@@ -24,6 +24,7 @@ describe("bf fix", { concurrency: 4 }, () => {
     direct: { manager: "npm", files: { "package.json": pkg({ "vuln-a": "^1.0.0", "vuln-nofix": "1.0.0" }) } },
     dry: { manager: "npm", files: { "package.json": pkg({ "vuln-a": "^1.0.0" }) } },
     loose: { manager: "npm", files: { "package.json": pkg({ "parent-loose": "1.0.0" }) } },
+    crash: { manager: "npm", files: { "package.json": pkg({ "vuln-a": "^1.0.0" }) } },
     pin: { manager: "npm", files: { "package.json": pkg({ "parent-pin": "1.0.0" }) }, lockfileVersion: 2 },
     both: { manager: "npm", files: { "package.json": pkg({ "parent-pin": "1.0.0", "vuln-a": "1.0.0" }) } },
     lines: { manager: "npm", files: { "package.json": pkg({ "parent-pin": "1.0.0", "parent-two": "1.0.0" }) } },
@@ -108,6 +109,19 @@ describe("bf fix", { concurrency: 4 }, () => {
     assert.deepEqual(branches(dir), ["main"]);
     assert.equal(git(dir, "status", "--porcelain"), "");
     assert.equal(existsSync(join(dir, ".blackfortress")), false);
+  });
+
+  test("npm crashing on a lockfile without the package does not lose a fix that a raised range gives", async () => {
+    const dir = repos["crash"]!;
+    // Real npm 10 does this for a package that others share as a peer, such as vite beside vitest.
+    const npm = join(temp(), "npm");
+    writeFileSync(npm, `#!/bin/sh\nif [ "$1" = --version ] || grep -q node_modules/vuln-a package-lock.json; then exec npm "$@"; fi\ntouch "${npm}.crashed"\necho "npm error Cannot read properties of null (reading 'edgesOut')" >&2\nexit 1\n`);
+    chmodSync(npm, 0o755);
+    const r = await bfFix(w, dir, [], { BF_NPM_PATH: npm });
+    assert.ok(existsSync(`${npm}.crashed`), "the crash must have been met");
+    assert.deepEqual(only(r), ["fixed"], r.stderr);
+    const g = r.report.groups[0]!;
+    assert.equal(JSON.parse(show(dir, g.branch!, "package-lock.json")).packages["node_modules/vuln-a"].version, "1.2.0");
   });
 
   test("moves a transitive copy inside its parent's range without touching a manifest", async () => {

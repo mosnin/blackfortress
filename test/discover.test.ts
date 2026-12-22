@@ -6,8 +6,10 @@ import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { discoverFiles, isGitignored, isLockfileName, parseGitignore } from "../src/discover.js";
+import { discoverFiles, isGitignored, isLockfileName, isLockfilePath, parseGitignore } from "../src/discover.js";
+import type { UnreadFile, WithheldFile } from "../src/model.js";
 import { DEFAULT_POLICY, type Policy } from "../src/policy.js";
+import { lockfileKind } from "../src/sca/lockfiles.js";
 
 function tree(files: Record<string, string | Buffer>): string {
   const root = mkdtempSync(join(tmpdir(), "bf-discover-"));
@@ -174,4 +176,85 @@ test("isLockfileName", () => {
   assert.equal(isLockfileName("yarn.lock"), true);
   assert.equal(isLockfileName("requirements-dev.txt"), true);
   assert.equal(isLockfileName("notes.txt"), false);
+});
+
+test("isLockfilePath and the sca parsers agree on what a lockfile is", () => {
+  const names = ["package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml", "yarn.lock", "bun.lock", "Pipfile.lock", "poetry.lock", "uv.lock", "go.mod", "go.sum", "Cargo.lock", "Gemfile.lock", "gems.locked", "composer.lock", "requirements.txt", "dev-requirements.txt", "requirements/base.txt", "a/requirements/x/y.txt", "notes.txt", "package.json", "bun.lockb"];
+  for (const n of names) assert.equal(isLockfilePath(n), lockfileKind(n) !== null, n);
+});
+
+test("discoverFiles: unread lockfiles are listed with a reason, stand-ins are not", () => {
+  const root = tree({
+    "a/go.mod": "module a\n",
+    "a/go.sum": Buffer.from([0]),
+    "b/bun.lock": "{}",
+    "b/bun.lockb": Buffer.from([0]),
+    "old/requirements/base.txt": "flask==1.0\n",
+    "old/vendor/yarn.lock": "",
+    "old/node_modules/x/yarn.lock": "",
+    "old/notes.txt": "n",
+    "vendor/x/Cargo.lock": "",
+    "vendor/x/lib.rs": "",
+    "vendor/node_modules/y/yarn.lock": "",
+  });
+  const run = (p: Policy, tracked: ReadonlySet<string> | null): { files: string[]; unread: UnreadFile[] } => {
+    const unread: UnreadFile[] = [];
+    return { files: discoverFiles(root, p, { unread, tracked }).map((f) => f.path), unread };
+  };
+  try {
+    const p = policy({ exclude: ["old"] });
+    const r = run(p, null);
+    assert.deepEqual(r.files, ["a/go.mod", "b/bun.lock", "vendor/x/Cargo.lock"]);
+    assert.deepEqual(r.unread.map((u) => u.path), ["old/requirements/base.txt", "old/vendor/yarn.lock"]);
+    assert.ok(r.unread.every((u) => u.reason === "excluded by policy"));
+    // With git, what is not tracked under a skipped directory does not count, and a submodule's lockfiles do.
+    const g = run(p, new Set(["a/go.mod", "old/requirements/base.txt", "vendor/x"]));
+    assert.deepEqual(g.files, ["a/go.mod", "b/bun.lock", "vendor/x/Cargo.lock"]);
+    assert.deepEqual(g.unread.map((u) => u.path), ["old/requirements/base.txt"]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("discoverFiles: an oversized lockfile is listed as unread", () => {
+  const root = tree({ "yarn.lock": Buffer.alloc(64 * 1024 * 1024 + 1, 0x61) });
+  try {
+    const unread: UnreadFile[] = [];
+    assert.deepEqual(discoverFiles(root, policy(), { unread, tracked: null }), []);
+    assert.deepEqual(unread, [{ path: "yarn.lock", reason: "over the size limit" }]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("discoverFiles: manifests that are not scanned are handed over apart, and git ignores nothing it tracks", () => {
+  const root = tree({
+    ".gitignore": "gone/\n",
+    "app/package.json": "{}",
+    "gone/package.json": "{}",
+    "gone/build/package.json": "{}",
+    "kept/package.json": "{}",
+    "node_modules/x/package.json": "{}",
+    "old/pom.xml": "<project/>",
+    "win/app.csproj": Buffer.from("\ufeff<Project/>", "utf16le"),
+    "bin/Cargo.toml": Buffer.from([1, 0, 2]),
+  });
+  try {
+    symlinkSync("../app/package.json", join(root, "kept", "Pipfile"));
+    symlinkSync("../app/package.json", join(root, "old", "package.json"));
+    symlinkSync(join(tmpdir(), "nowhere"), join(root, "kept", "Gemfile"));
+    const run = (tracked: ReadonlySet<string> | null): { files: string[]; unread: string[]; withheld: [string, string][] } => {
+      const unread: UnreadFile[] = [];
+      const withheld: WithheldFile[] = [];
+      const files = discoverFiles(root, policy({ exclude: ["old/**"] }), { unread, withheld, tracked }).map((f) => f.path);
+      return { files, unread: unread.map((u) => u.path), withheld: withheld.map((w): [string, string] => [w.file.path, w.file.read()]).sort() };
+    };
+    const r = run(null);
+    assert.deepEqual(r.files, [".gitignore", "app/package.json", "kept/package.json"]);
+    assert.deepEqual(r.withheld, [["kept/Pipfile", "{}"], ["old/pom.xml", "<project/>"], ["win/app.csproj", "<Project/>"]]);
+    assert.deepEqual(r.unread, ["bin/Cargo.toml", "kept/Gemfile"]);
+    assert.deepEqual(run(new Set(["gone/package.json"])).files, [".gitignore", "app/package.json", "gone/package.json", "kept/package.json"]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });

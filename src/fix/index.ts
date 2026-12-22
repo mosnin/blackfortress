@@ -9,68 +9,36 @@
 
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, join, relative, sep } from "node:path";
+import { join, relative, sep } from "node:path";
 import { which } from "../external/which.js";
 import { HarnessInputError } from "../harness/errors.js";
 import { planFixes } from "../harness/plan.js";
 import { sealDocument } from "../harness/util.js";
 import { BELOW_THRESHOLD, verifyFix } from "../harness/verify.js";
 import { canonicalJson, sha256 } from "../hash.js";
-import { affectedVersions, SEVERITY_ORDER, type ScanOptions, type ScanResult } from "../model.js";
+import { SEVERITY_ORDER, type ScanOptions, type ScanResult } from "../model.js";
 import { isInside, writeFileNoFollow } from "../safefs.js";
-import { compareSemver, sameLine } from "../sca/version.js";
 import { runScan } from "../scan.js";
 import { VERSION } from "../version.js";
 import { applyTarget, type Aim } from "./apply.js";
 import { commitMessage, pullRequestBody, pullRequestTitle } from "./body.js";
 import { FixAbortedError, pickEnv, scrub } from "./exec.js";
 import { changedPaths, Git, GitError, type GitContext } from "./git.js";
-import { Publisher } from "./github.js";
+import { GithubError, Publisher } from "./github.js";
+import { fixLockfile, leftOutMembers, memberOf, nextAim, nothingToUpdate, sortMembers, withMoves, type LockfileGroup } from "./group.js";
 import { EditError } from "./jsonedit.js";
-import { describeBroken, edgeMoves, lockDelta, newlyBroken, platformChanges, readLock, sourceProblems, type LockModel } from "./lock.js";
-import { ManifestError, packageJsonProblems, planDeclarations, npmOverrides, planExistingOverrides, ProjectFiles, WORKSPACE_YAML, workspaceYamlProblems } from "./manifests.js";
-import { findTool, PackageManager, pinnedVersion, projectObstacle, TOOL_ENV, unsafePaths, visibleEnv, type PmContext, type Tool } from "./pm.js";
-import { branchName, lockDirOf, selectGroups, type Group, type Target } from "./select.js";
-import { FIX_SCHEMA, type FixGroupResult, type FixOptions, type FixReport, type ManifestEdit, type NodeManager } from "./types.js";
+import { ManifestError, planDeclarations, planExistingOverrides, type ProjectFiles } from "./manifests.js";
+import { findTool, pinnedVersion, type PmContext } from "./pm.js";
+import { checkTree, commitTree, findEarlier, FIXES_DIR, inPrefix, installAll, installedMalware, installedVersions, managerOf, NO_COMMANDS, openProject, refused, remainingVersions, staleLocks, stopped, takeBranch, takeEarlier, unreachable, versionProblems, type AddTree, type Project, type Run, type Tree } from "./project.js";
+import { advisoryRefs, branchName, lockBranch, lockDirOf, selectGroups, type Group } from "./select.js";
+import { FIX_SCHEMA, type FixGroupResult, type FixOptions, type FixReport, type ManifestEdit } from "./types.js";
 
 export { FIX_SCHEMA, BRANCH_PREFIX } from "./types.js";
 export type * from "./types.js";
-export { newVersions } from "./body.js";
+export { largeJumps, newVersions } from "./body.js";
 export { PublishError } from "./github.js";
 export { SelectionError } from "./select.js";
 export { FixAbortedError } from "./exec.js";
-
-const FIXES_DIR = join(".blackfortress", "fixes");
-const MOVED_DOWN = (pkg: string): string => ` moved ${pkg} down from `;
-
-interface Tree {
-  dir: string;
-  git: Git;
-}
-type AddTree = (commit: string) => Promise<Tree>;
-
-interface Run {
-  opts: FixOptions;
-  /** The scan root as the caller gave it (real path). */
-  root: string;
-  /** Scan root relative to the git work tree, "" for the top. POSIX separators. */
-  prefix: string;
-  git: Git;
-  base: string;
-  baseline: ScanResult;
-  baselinePath: string;
-  scratch: string;
-  tools: Partial<Record<NodeManager, Tool | string>>;
-  pm: PmContext;
-  publisher: Publisher | null;
-  env: NodeJS.ProcessEnv;
-  now: () => Date;
-  log: (m: string) => void;
-}
-
-function inPrefix(prefix: string, p: string): string {
-  return prefix === "" ? p : `${prefix}/${p}`;
-}
 
 export async function runFix(opts: FixOptions): Promise<FixReport> {
   const env = opts.env ?? process.env;
@@ -156,10 +124,14 @@ export async function runFix(opts: FixOptions): Promise<FixReport> {
     const baselineText = JSON.stringify(baseline, null, 2) + "\n";
     writeFileNoFollow(baselinePath, baselineText);
 
-    const groups = selectGroups(baseline, opts);
+    const byPackage = selectGroups(baseline, opts);
+    // In lockfile mode the same package in two lockfiles is two groups.
+    const lockfiles = opts.group === "lockfile" ? [...new Set(byPackage.flatMap((g) => g.moves.map((m) => m.manifest)))].sort() : [];
+    const perLockfile: LockfileGroup[] = lockfiles.map((manifest) => ({ manifest, groups: selectGroups(baseline, opts, manifest), leftOut: [] })).filter((l) => l.groups.length > 0);
+    const groups = opts.group === "lockfile" ? perLockfile.flatMap((l) => l.groups).sort((a, b) => SEVERITY_ORDER[b.severity] - SEVERITY_ORDER[a.severity]) : byPackage;
     const attempt = groups.filter((g) => g.skip === undefined);
     const chosen = new Set(opts.max !== undefined ? attempt.slice(0, opts.max) : attempt);
-    const notAttempted = attempt.filter((g) => !chosen.has(g)).map((g) => g.package);
+    const notAttempted = attempt.filter((g) => !chosen.has(g)).map((g) => (opts.group === "lockfile" ? `${g.package} (${g.targets[0]!.manifest})` : g.package));
     if (groups.length === 0) notes.push(opts.packages || opts.fingerprints ? "No active dependency finding matches the selection." : "No active dependency finding at or above the threshold.");
 
     if (!opts.dryRun && chosen.size > 0) {
@@ -180,16 +152,26 @@ export async function runFix(opts: FixOptions): Promise<FixReport> {
 
     const results: FixGroupResult[] = [];
     let n = 0;
-    for (const g of groups) {
+    const newTree = (commit: string): Promise<Tree> => addTree(commit, `fix-${++n}`);
+    for (const l of perLockfile) {
+      // What --max leaves out is in notAttempted and not a member.
+      const stays = (g: Group): boolean => g.skip !== undefined || chosen.has(g);
+      const mine: LockfileGroup = { ...l, groups: l.groups.filter(stays), leftOut: l.groups.filter((g) => !stays(g)) };
+      if (mine.groups.length === 0) continue;
+      log(`fix: ${l.manifest}`);
+      const result = { ...emptyResult({ package: l.manifest, ecosystem: mine.groups[0]!.ecosystem, severity: mine.groups[0]!.severity, findings: mine.groups.flatMap((g) => g.findings), moves: mine.groups.flatMap((g) => g.moves), targets: [] }, baseline, root), group: "lockfile" as const, ...leftOutMembers(mine) };
+      results.push(opts.dryRun ? planLockfile(runState, mine, result, baseTree) : await fixLockfile(runState, mine, result, newTree, main.withoutSignal()));
+    }
+    for (const g of opts.group === "lockfile" ? [] : groups) {
       const result = emptyResult(g, baseline, root);
-      if (g.skip !== undefined) results.push({ ...result, status: "skipped", reasons: [g.skip] });
+      if (g.skip !== undefined) results.push({ ...result, status: "skipped", reasons: [g.skip], ...(g.code ? { reasonCode: g.code } : {}) });
       else if (chosen.has(g)) {
         log(`fix: ${g.package}`);
-        results.push(opts.dryRun ? planGroup(runState, g, result, baseTree) : await fixGroup(runState, g, result, (commit) => addTree(commit, `fix-${++n}`), main.withoutSignal()));
+        results.push(opts.dryRun ? planGroup(runState, g, result, baseTree) : await fixGroup(runState, g, result, newTree, main.withoutSignal()));
       }
     }
 
-    const allFixed = results.every((r) => r.status === "fixed" && r.pullRequest?.error === undefined);
+    const allFixed = results.every((r) => r.status === "fixed" && r.pullRequest?.error === undefined && (r.members ?? []).every((m) => m.status === "fixed"));
     const covered = dependencyCoverage === "ran" || dependencyCoverage === "skipped";
     const exitCode = opts.dryRun || (allFixed && notAttempted.length === 0 && covered) ? 0 : 1;
     const reportRel = opts.dryRun || results.length === 0 ? null : join(FIXES_DIR, `${startedAt.replace(/[-:]|\.\d+/g, "")}-${base.slice(0, 8)}.json`);
@@ -231,93 +213,12 @@ function emptyResult(g: Group, baseline: ScanResult, root: string): FixGroupResu
     severity: g.severity,
     manifests: [...new Set(g.moves.map((m) => m.manifest))],
     planIds: plans.map((p) => p.id),
-    advisories: g.findings
-      .map((f) => ({ id: f.ruleId, severity: f.severity, title: f.title, fingerprint: f.fingerprint }))
-      .sort((a, b) => SEVERITY_ORDER[b.severity] - SEVERITY_ORDER[a.severity] || a.id.localeCompare(b.id)),
+    advisories: advisoryRefs(g.findings),
     moves: g.moves,
     edits: [],
     filesChanged: [],
     testsRun: false,
   };
-}
-
-interface Project {
-  target: Target;
-  files: ProjectFiles;
-  lockPath: string;
-  tool: Tool;
-  before: LockModel;
-}
-
-/** Opens the project a target lives in, or says why it cannot be handled. */
-function openProject(run: Run, tree: string, target: Target, notes: string[]): Project | string {
-  const files = new ProjectFiles(tree, inPrefix(run.prefix, lockDirOf(target)).replace(/\/\.$/, "") || ".");
-  const lockPath = files.path(basename(target.manifest));
-  const tool = run.tools[target.manager]!;
-  if (typeof tool === "string") return tool;
-  try {
-    const text = files.read(lockPath);
-    if (text === null) return `${lockPath} is not in the base commit`;
-    const before = readLock(target.manager, basename(lockPath), text);
-    for (const dir of before.importers.keys()) {
-      if (dir.split("/").includes("..")) return `${lockPath}: it covers a manifest outside its own directory (${dir})`;
-    }
-    // The package manager reads and writes next to the manifests; nothing there may lead outside.
-    const unsafe = unsafePaths(files, [files.dir, ...[...before.importers.keys()].map((d) => files.path(d))]);
-    if (unsafe !== null) return `${lockPath}: ${unsafe}`;
-    const o = projectObstacle(files, before, tool, visibleEnv(run.pm));
-    notes.push(...o.notes);
-    if (o.reason !== undefined) return `${lockPath}: ${o.reason}`;
-    if (target.manager === "npm") {
-      const beside = new Set(files.list(files.dir).map((e) => e.name));
-      if (beside.has("package-lock.json") && beside.has("npm-shrinkwrap.json")) return `${lockPath}: package-lock.json and npm-shrinkwrap.json are side by side, and npm reads only the second`;
-      if (beside.has("yarn.lock")) return `${lockPath}: there is a yarn.lock beside it, which npm would rewrite`;
-    }
-    if (target.manager === "pnpm" && files.read(files.path(WORKSPACE_YAML)) === null) {
-      for (let d = files.dir; d !== "." && d !== ""; ) {
-        d = d.includes("/") ? d.slice(0, d.lastIndexOf("/")) : ".";
-        if (files.read(d === "." ? WORKSPACE_YAML : `${d}/${WORKSPACE_YAML}`) !== null) return `${lockPath}: per-package lockfiles inside a pnpm workspace are not supported`;
-      }
-    }
-    return { target, files, lockPath, tool, before };
-  } catch (e) {
-    return `${lockPath}: ${(e as Error).message}`;
-  }
-}
-
-const OTHER_LOCKS = ["package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "pnpm-lock.yaml", "bun.lock", "bun.lockb"];
-
-/**
- * A lockfile that covers an edited manifest and is not updated with it would
- * no longer match, and a frozen install from it would fail.
- */
-function staleLocks(files: ProjectFiles, edits: readonly ManifestEdit[], updated: ReadonlySet<string>): string[] {
-  const out = new Set<string>();
-  for (const file of new Set(edits.map((e) => e.file))) {
-    if (basename(file) !== "package.json") continue;
-    const own = file.includes("/") ? file.slice(0, file.lastIndexOf("/")) : ".";
-    for (let dir = own; ; dir = dir.includes("/") ? dir.slice(0, dir.lastIndexOf("/")) : ".") {
-      const names = new Set(files.list(dir).map((e) => e.name));
-      const member = dir === "." ? own : own.slice(dir.length + 1);
-      for (const name of OTHER_LOCKS) {
-        const lock = dir === "." ? name : `${dir}/${name}`;
-        if (!names.has(name) || updated.has(lock)) continue;
-        if (dir === own || covers(files, dir, lock, member)) out.add(`${file} has to change, and ${lock}, which covers it too, cannot be updated in the same fix`);
-      }
-      if (dir === ".") break;
-    }
-  }
-  return [...out];
-}
-
-function covers(files: ProjectFiles, dir: string, lock: string, member: string): boolean {
-  const name = basename(lock);
-  if (name === "yarn.lock" || name.startsWith("bun.")) return files.json(dir === "." ? "package.json" : `${dir}/package.json`)?.["workspaces"] !== undefined;
-  try {
-    return readLock(name === "pnpm-lock.yaml" ? "pnpm" : "npm", name, files.read(lock) ?? "").importers.has(member);
-  } catch {
-    return true;
-  }
 }
 
 function planGroup(run: Run, g: Group, result: FixGroupResult, baseTree: string): FixGroupResult {
@@ -345,32 +246,48 @@ function planGroup(run: Run, g: Group, result: FixGroupResult, baseTree: string)
   return { ...result, status: "planned", edits, notes, filesChanged: [...new Set([...edits.map((e) => e.file), ...g.targets.map((t) => inPrefix(run.prefix, t.manifest))])].sort(), branch: branchName(g, run.prefix) };
 }
 
+/** The dry run of a lockfile group: the plan of each package, side by side. */
+function planLockfile(run: Run, l: LockfileGroup, result: FixGroupResult, baseTree: string): FixGroupResult {
+  const plans = l.groups.map((g) => ({ g, plan: g.skip !== undefined ? { ...result, status: "skipped" as const, reasons: [g.skip], edits: [], filesChanged: [] } : planGroup(run, g, { ...result, notes: [] }, baseTree) }));
+  const planned = plans.filter((p) => p.plan.status === "planned");
+  const members = sortMembers(plans.map(({ g, plan }) => memberOf(g, plan.status, plan.reasons, g.code ? { reasonCode: g.code } : {})));
+  if (planned.length === 0) return { ...result, status: "skipped", reasons: [nothingToUpdate(l)], members };
+  return {
+    ...result,
+    status: "planned",
+    notes: [...new Set(planned.flatMap((p) => p.plan.notes))],
+    edits: planned.flatMap((p) => p.plan.edits),
+    filesChanged: [...new Set(planned.flatMap((p) => p.plan.filesChanged))].sort(),
+    branch: lockBranch(inPrefix(run.prefix, l.manifest), l.groups, run.opts, run.base).name,
+    members,
+  };
+}
+
 /**
  * Fixes one group with the smallest fixed version. When that release only
  * fails because it pulls in other vulnerable packages, the newest release on
  * the same line gets one try: old releases often pin old dependencies.
  */
 async function fixGroup(run: Run, g: Group, result: FixGroupResult, addTree: AddTree, cleaner: Git): Promise<FixGroupResult> {
-  const first = await attemptGroup(run, g, structuredClone(result), addTree, cleaner, "smallest");
-  // An exact pin at the smallest fixed version can make the package manager
-  // move a higher copy, unaffected already, down to it. Pinning that copy avoids it.
-  if (first.status === "rejected" && first.reasons.length > 0 && first.reasons.every((r) => r.includes(MOVED_DOWN(g.package)))) {
-    run.log(`fix: ${g.package}: the smallest fixed version moves an unaffected copy down, trying the version already installed`);
-    const second = await attemptGroup(run, g, structuredClone(result), addTree, cleaner, "installed");
-    if (second.status !== "fixed" && second.status !== "proposed-unverified") return first;
-    second.notes.push("The smallest fixed version would have moved an unaffected copy down, so the higher version already in the lockfile was used.");
-    return second;
+  if (run.publisher) {
+    try {
+      const stop = await run.publisher.turnedDown(branchName(g, run.prefix), run.base);
+      if (stop !== null) return stopped(result, stop);
+    } catch (e) {
+      if (e instanceof GithubError) return unreachable(result, scrub(e.message, run.env));
+      throw e;
+    }
   }
-  const reasons = first.verification?.reasons ?? [];
-  const onlyNew = first.status === "rejected" && reasons.length > 0 && first.reasons.length === reasons.length && reasons.every((r) => r.startsWith("new finding: ") || r.startsWith("new vulnerable version: "));
-  if (!onlyNew || !first.edits.some((e) => !e.at.includes("overrides > "))) return first;
-  run.log(`fix: ${g.package}: the smallest fixed version brings other vulnerable packages, trying the newest on its release line`);
-  const second = await attemptGroup(run, g, structuredClone(result), addTree, cleaner, "newest");
+  const first = await attemptGroup(run, g, structuredClone(result), addTree, cleaner, "smallest");
+  const aim = first.status === "rejected" ? nextAim(g.package, first) : null;
+  if (aim === null) return first;
+  run.log(aim === "installed" ? `fix: ${g.package}: the smallest fixed version moves an unaffected copy down, trying the version already installed` : `fix: ${g.package}: the smallest fixed version brings other vulnerable packages, trying the newest on its release line`);
+  const second = await attemptGroup(run, g, structuredClone(result), addTree, cleaner, aim);
   if (second.status !== "fixed" && second.status !== "proposed-unverified") {
-    first.notes.push(`The newest release on the same line was tried as well and did not pass: ${second.reasons.join("; ")}`);
+    if (aim === "newest") first.notes.push(`The newest release on the same line was tried as well and did not pass: ${second.reasons.join("; ")}`);
     return first;
   }
-  second.notes.push(`The smallest fixed version brings other vulnerable packages (${reasons.length} new findings), so the newest release on the same line was used.`);
+  second.notes.push(aim === "installed" ? "The smallest fixed version would have moved an unaffected copy down, so the higher version already in the lockfile was used." : `The smallest fixed version brings other vulnerable packages (${first.reasons.length} new findings), so the newest release on the same line was used.`);
   return second;
 }
 
@@ -380,7 +297,7 @@ async function attemptGroup(run: Run, g: Group, result: FixGroupResult, addTree:
   let tree: string | undefined;
   try {
     const earlier = await findEarlier(run, branch);
-    if (typeof earlier === "string") return done("skipped", earlier);
+    if (earlier !== null && "code" in earlier) return refused(result, earlier);
     const added = await addTree(run.base);
     tree = added.dir;
     const git = added.git;
@@ -393,8 +310,9 @@ async function attemptGroup(run: Run, g: Group, result: FixGroupResult, addTree:
 
     const treeRoot = join(tree, run.prefix);
     const pms = new Map(projects.map((p) => [p, managerOf(run, p, added.dir)]));
+    const known = new Set(run.baseline.findings.map((f) => f.fingerprint));
     for (const p of projects) {
-      const r = await applyTarget({ pkg: g.package, target: p.target, lockPath: p.lockPath, files: p.files, tool: p.tool, pm: pms.get(p)!, allowMajor: run.opts.allowMajor === true, aim, remaining: () => remainingVersions(run, g, p.target, treeRoot) });
+      const r = await applyTarget({ units: [{ pkg: g.package, target: p.target }], manager: p.target.manager, lockPath: p.lockPath, files: p.files, tool: p.tool, pm: pms.get(p)!, allowMajor: run.opts.allowMajor === true, aim, remaining: () => remainingVersions(run, treeRoot, [{ pkg: g.package, target: p.target }], known) });
       result.edits.push(...r.edits);
       if (!r.ok) return done(r.outcome, r.reason);
       result.notes.push(...r.notes);
@@ -414,14 +332,21 @@ async function attemptGroup(run: Run, g: Group, result: FixGroupResult, addTree:
     const stray = (await changedPaths(git)).filter((p) => !expected.has(p));
     if (stray.length > 0) return done("rejected", `the update changed files it should not touch: ${stray.slice(0, 10).join(", ")}`);
     await git.out(["add", "--", ...[...expected].map((p) => `:(top,literal)${p}`)]);
-    const treeId = (await git.out(["write-tree"])).trim();
-    const problems = await treeProblems(git, run.base, treeId, g, projects, result, run.opts.allowMajor === true);
-    if (problems.length > 0) return done("rejected", ...problems);
+    let treeId = (await git.out(["write-tree"])).trim();
+    const old = await takeEarlier(run, git, projects[0]!, treeRoot, treeId, earlier, result.edits);
+    if (old) treeId = old.treeId;
+    const report = await checkTree(git, run.base, treeId, projects.map((p) => ({ project: p, pkg: g.package, target: p.target })), run.opts.allowMajor === true);
+    result.filesChanged = report.filesChanged;
+    result.lockfileAdded = report.added;
+    result.lockfileRemoved = report.removed;
+    result.notes.push(...report.notes);
+    if (report.problems.length > 0) return done("rejected", ...report.problems.map((p) => p.text));
     if (result.filesChanged.length === 0) return done("rejected", "the update changed nothing");
 
     // Verification against the pinned baseline.
     const digest = (): string => sha256(result.filesChanged.map((f) => sha256(projects[0]!.files.read(f) ?? "")).join("\n"));
     const sealed = digest();
+    const malware = installedMalware(run.baseline);
     const v = await verifyFix({
       root: treeRoot,
       evidenceRoot: run.root,
@@ -430,7 +355,7 @@ async function attemptGroup(run: Run, g: Group, result: FixGroupResult, addTree:
       targets: g.targets.flatMap((t) => t.fingerprints),
       baseRef: run.base,
       failOn: run.baseline.failOn,
-      runCommands: run.opts.runCommands === true,
+      runCommands: run.opts.runCommands === true && malware === null,
       beforeCommands: () => installAll(projects, pms),
       now: run.now,
       log: run.log,
@@ -440,39 +365,29 @@ async function attemptGroup(run: Run, g: Group, result: FixGroupResult, addTree:
     result.testsRun = v.commands.length > 0 && v.commands.every((c) => c.exitCode === 0 && !c.timedOut) && v.verdict === "verified";
     result.verification = { verdict: v.verdict, reasons: v.reasons, notes: v.notes, evidencePath: relative(run.root, v.evidencePath).split(sep).join("/"), evidenceSha256: v.evidenceSha256 };
     result.notes.push(...v.notes.filter((n) => n.startsWith(BELOW_THRESHOLD)));
+    if (run.opts.runCommands && malware !== null) result.notes.push(NO_COMMANDS(malware));
     if (!result.testsRun) result.notes.push(run.opts.runCommands ? "No verify command passed in this run, so behaviour was not checked." : "Tests were not run, so behaviour was not checked (pass --run-commands to run the policy's verify.commands).");
-    const versions = versionProblems(g, v.after, run.baseline, result);
+    result.versionsAfter = Object.fromEntries(g.targets.map((t) => [t.manifest, installedVersions(v.after, g.package, t.manifest)]));
+    result.moves = projects.reduce((r, p) => {
+      const now = openProject(run, added.dir, p.target, []);
+      return typeof now === "string" ? r : withMoves(r, p.before, (manifest) => (manifest === p.target.manifest ? now.before : undefined));
+    }, { package: g.package, moves: result.moves }).moves;
+    const versions = g.targets.flatMap((t) => versionProblems(g.package, t, v.after, run.baseline));
 
-    // A branch that is there already is never taken on trust: only when it is what this run built and checked.
-    const message = commitMessage(result);
-    const same = earlier !== null && (await sameCommit(git, earlier.commit, treeId, message));
-    const commit = same ? earlier.commit : (await git.out(["commit-tree", treeId, "-p", run.base, "-F", "-"], { input: message, ...(await identity(git, result)) })).trim();
-    const patch = await git.out(["diff", "--binary", "--full-index", "--no-ext-diff", "--no-textconv", "--no-renames", "--no-color", run.base, commit]);
-    const patchRel = join(FIXES_DIR, `${branch.slice(branch.lastIndexOf("/") + 1)}.patch`);
-    writeFileNoFollow(join(run.root, patchRel), patch, { root: run.root });
-    result.patchPath = patchRel.split(sep).join("/");
-    result.patchSha256 = sha256(patch);
-
+    const made = await commitTree(run, git, { branch, treeId, message: commitMessage(result), earlier }, result);
     if (v.verdict === "rejected" || versions.length > 0) return done("rejected", ...versions, ...v.reasons);
     if (digest() !== sealed) return done("rejected", "the verify commands changed the files being verified");
 
-    if (earlier && !same) return done("skipped", `branch ${branch} already exists${earlier.local ? "" : " on the remote"} with other content than this run produces; it was left alone. ${earlier.local ? `Merge it, or delete it with "git branch -D ${branch}"` : "Merge or delete it there"} and run again.`);
-    if (!earlier?.local) {
-      const zero = "0".repeat(run.base.length);
-      const r = await run.git.try(["update-ref", `refs/heads/${branch}`, commit, zero]);
-      if (r.code !== 0) return done("rejected", `could not create branch ${branch}; a branch with a conflicting name may exist`);
-    }
-    result.branch = branch;
-    result.commit = commit;
-    if (earlier) {
-      result.branchReused = true;
-      result.notes.push("The branch was there from an earlier run. The fix was built again, and its commit has the same content.");
-    }
+    const taken = await takeBranch(run, { branch, commit: made.commit, same: made.same, earlier, replaced: old !== null }, result);
+    if (taken !== null) return { ...done(taken.status, taken.reason), reasonCode: taken.code };
     if (v.verdict !== "verified") return done("proposed-unverified", ...v.reasons);
     const ok = done("fixed");
     if (run.publisher) {
       try {
-        ok.pullRequest = await run.publisher.publish(branch, commit, pullRequestTitle(ok), pullRequestBody(ok, run.base));
+        // Building took a while. Someone may have closed or merged the pull request since.
+        const stop = await run.publisher.turnedDown(branch, run.base);
+        ok.pullRequest = stop?.pull ?? (await run.publisher.publish(branch, made.commit, pullRequestTitle(ok), pullRequestBody(ok, run.base))).pull;
+        if (stop !== null) ok.reasonCode = stop.code;
       } catch (e) {
         if (e instanceof FixAbortedError) throw e;
         ok.pullRequest = { error: scrub((e as Error).message, run.env) };
@@ -481,159 +396,10 @@ async function attemptGroup(run: Run, g: Group, result: FixGroupResult, addTree:
     return ok;
   } catch (e) {
     if (e instanceof FixAbortedError) throw e;
+    if (e instanceof GithubError) return unreachable(result, scrub(e.message, run.env));
     if (e instanceof GitError || e instanceof ManifestError || e instanceof EditError) return done("rejected", e.message);
     throw e;
   } finally {
     if (tree !== undefined) await cleaner.try(["worktree", "remove", "--force", tree]).catch(() => undefined);
   }
-}
-
-/** True when a commit has exactly this tree and message. */
-async function sameCommit(git: Git, commit: string, treeId: string, message: string): Promise<boolean> {
-  if ((await git.out(["rev-parse", "--verify", `${commit}^{tree}`])).trim() !== treeId) return false;
-  const raw = await git.out(["cat-file", "commit", commit]);
-  return raw.slice(raw.indexOf("\n\n") + 2) === message;
-}
-
-/** The branch of an earlier run, when it still is one commit on top of the same base. */
-async function findEarlier(run: Run, branch: string): Promise<{ commit: string; local: boolean } | string | null> {
-  const local = await run.git.try(["rev-parse", "--verify", "--quiet", "--end-of-options", `refs/heads/${branch}^{commit}`]);
-  let commit = local.code === 0 ? local.stdout.trim() : "";
-  const isLocal = commit !== "";
-  if (!isLocal && run.publisher) {
-    const tip = await run.publisher.remoteTip(branch);
-    if (tip !== null) {
-      await run.publisher.fetchBranch(branch);
-      commit = tip;
-    }
-  }
-  if (commit === "") return null;
-  const parents = (await run.git.out(["rev-list", "--no-walk", "--parents", commit])).trim().split(" ").slice(1);
-  if (parents.length === 1 && parents[0] === run.base) return { commit, local: isLocal };
-  return isLocal
-    ? `branch ${branch} already exists from another base commit. Merge it, or delete it with "git branch -D ${branch}" and run again.`
-    : `branch ${branch} already exists on the remote from another base commit; it was left alone`;
-}
-
-function managerOf(run: Run, p: Project, tree: string): PackageManager {
-  const yaml = p.target.manager === "pnpm" ? p.files.workspaceYaml() : null;
-  return new PackageManager(p.tool, run.pm, join(p.files.root, p.files.dir), tree, yaml !== null, Array.isArray(yaml?.["packages"]) && yaml["packages"].length > 0);
-}
-
-async function installAll(projects: readonly Project[], pms: ReadonlyMap<Project, PackageManager>): Promise<string | null> {
-  for (const p of projects) {
-    const err = await pms.get(p)!.install();
-    if (err) return err;
-  }
-  return null;
-}
-
-/** Versions of the package this lockfile still has that a target advisory, or one not in the baseline, affects. */
-async function remainingVersions(run: Run, g: Group, target: Target, treeRoot: string): Promise<Map<string, string | undefined>> {
-  const now = await runScan(treeRoot, { ...(run.opts.scanOptions ?? {}), failOn: run.baseline.failOn, scanners: ["sca"] }, { ...(run.opts.scanHooks ?? {}), log: run.log });
-  const known = new Set(run.baseline.findings.map((f) => f.fingerprint));
-  const targets = new Set(target.fingerprints);
-  const out = new Map<string, string | undefined>();
-  for (const f of now.findings) {
-    if (f.suppressed || f.kind !== "dependency" || f.package?.name !== g.package || f.package.manifest !== target.manifest) continue;
-    if (!targets.has(f.fingerprint) && known.has(f.fingerprint)) continue;
-    for (const v of affectedVersions(f.package)) {
-      const to = v.targetVersion ?? (f.package.affected === undefined ? f.fix?.targetVersion : undefined);
-      const prev = out.get(v.version);
-      if (!out.has(v.version) || to === undefined) out.set(v.version, to);
-      else if (prev !== undefined && compareSemver(to, prev) > 0) out.set(v.version, to);
-    }
-  }
-  return out;
-}
-
-/** Compares two trees: only existing manifests and lockfiles may differ, and only in what concerns the package. Fills in the result. */
-async function treeProblems(git: Git, base: string, treeId: string, g: Group, projects: readonly Project[], result: FixGroupResult, allowMajor: boolean): Promise<string[]> {
-  const pkg = g.package;
-  const raw = (await git.out(["diff-tree", "-r", "--raw", "-z", "--no-renames", "--no-ext-diff", `${base}^{tree}`, treeId])).split("\0");
-  const allowed = new Map<string, "lock" | "json" | "yaml">();
-  for (const p of projects) {
-    for (const dir of p.before.importers.keys()) allowed.set(p.files.path(join(dir, "package.json").split(sep).join("/")), "json");
-    allowed.set(p.files.path("package.json"), "json");
-    if (p.target.manager === "pnpm") allowed.set(p.files.path(WORKSPACE_YAML), "yaml");
-    allowed.set(p.lockPath, "lock");
-  }
-  const problems: string[] = [];
-  const changed: string[] = [];
-  const show = (rev: string, path: string): Promise<string> => git.out(["cat-file", "blob", `${rev}:${path}`]);
-  for (let i = 0; i + 1 < raw.length; i += 2) {
-    const m = /^:(\d+) (\d+) \S+ \S+ ([A-Z])/.exec(raw[i]!);
-    const path = raw[i + 1]!;
-    const kind = allowed.get(path);
-    if (!m || m[3] !== "M" || m[1] !== m[2] || !/^100(?:644|755)$/.test(m[1]!) || kind === undefined) {
-      problems.push(`unexpected change to ${path}`);
-      continue;
-    }
-    changed.push(path);
-    if (kind === "json") problems.push(...packageJsonProblems(path, await show(base, path), await show(treeId, path), pkg));
-    else if (kind === "yaml") problems.push(...workspaceYamlProblems(path, await show(base, path), await show(treeId, path), pkg));
-  }
-  result.filesChanged = changed.sort();
-  const added = new Set<string>();
-  const removed = new Set<string>();
-  for (const p of projects) {
-    let after: LockModel;
-    try {
-      after = readLock(p.target.manager, basename(p.lockPath), await show(treeId, p.lockPath));
-    } catch (e) {
-      problems.push(`${p.lockPath} cannot be read after the update: ${(e as Error).message}`);
-      continue;
-    }
-    problems.push(...sourceProblems(p.before, after).map((x) => `${p.lockPath}: ${x}`));
-    const limits = platformChanges(p.before, after);
-    if (limits.length > 0) problems.push(`${p.lockPath}: ${p.tool.manager} ${p.tool.version} rewrote the platform limits (os, cpu, libc) of ${limits.length} unrelated releases, for example ${limits[0]}, as a version other than the one that wrote the lockfile does. Point ${TOOL_ENV[p.tool.manager]} at that version.`);
-    const affected = new Set(p.target.versions.keys());
-    const moves = edgeMoves(p.before, after, pkg, affected);
-    for (const m of moves.lowered.slice(0, 5)) problems.push(`${p.target.manifest}${MOVED_DOWN(pkg)}${m.was} to ${m.now.join(", ")} for ${m.from}`);
-    for (const m of moves.crossed.slice(0, 5)) {
-      const to = p.target.versions.get(m.was);
-      if (!allowMajor && to !== undefined && sameLine(m.was, to)) problems.push(`${p.target.manifest}: ${m.from} would get ${pkg} ${m.now.join(", ")} in place of ${m.was}, across a breaking release line; pass --allow-major to accept that`);
-    }
-    const broken = newlyBroken(p.before, after, p.target.manager === "npm" ? npmOverrides(p.files) : () => false);
-    problems.push(...broken.filter((e) => !e.peer).slice(0, 5).map((e) => `${p.lockPath}: ${describeBroken(e)}`));
-    const peers = [...new Set(broken.filter((e) => e.peer).map(describeBroken))];
-    if (peers.length > 0) result.notes.push(`${p.lockPath}: peer ranges no longer met: ${peers.slice(0, 5).join("; ")}${peers.length > 5 ? `; and ${peers.length - 5} more` : ""}.`);
-    const d = lockDelta(p.before, after, pkg);
-    d.added.forEach((x) => added.add(x));
-    d.removed.forEach((x) => removed.add(x));
-  }
-  result.lockfileAdded = [...added].sort();
-  result.lockfileRemoved = [...removed].sort();
-  return problems;
-}
-
-/** No affected version may be left, and a copy that was fine must not have been moved down. */
-function versionProblems(g: Group, after: ScanResult, before: ScanResult, result: FixGroupResult): string[] {
-  const list = (r: ScanResult, manifest: string): string[] => [...new Set(r.packages.filter((p) => p.ecosystem === "npm" && p.name === g.package && p.manifest === manifest).map((p) => p.version))].sort(compareSemver);
-  const out: string[] = [];
-  result.versionsAfter = {};
-  for (const t of g.targets) {
-    const now = list(after, t.manifest);
-    result.versionsAfter[t.manifest] = now;
-    const left = now.filter((v) => t.versions.has(v));
-    if (left.length > 0) out.push(`${t.manifest} still installs ${g.package} ${left.join(", ")}`);
-    const fine = list(before, t.manifest).filter((v) => !t.versions.has(v));
-    const top = fine.at(-1);
-    if (top !== undefined && now.length > 0 && compareSemver(now[now.length - 1]!, top) < 0) out.push(`${t.manifest}${MOVED_DOWN(g.package)}${top} to ${now[now.length - 1]}`);
-  }
-  return out;
-}
-
-/** Uses the configured git identity; names a neutral one only when none is set. */
-async function identity(git: Git, result: FixGroupResult): Promise<{ env?: NodeJS.ProcessEnv }> {
-  const r = await git.try(["-c", "user.useConfigOnly=true", "var", "GIT_COMMITTER_IDENT"]);
-  const a = await git.try(["-c", "user.useConfigOnly=true", "var", "GIT_AUTHOR_IDENT"]);
-  if (r.code === 0 && a.code === 0) return {};
-  result.notes.push("git has no user.name and user.email, so the commit is authored by blackfortress@localhost.");
-  const env = git.env();
-  for (const who of ["AUTHOR", "COMMITTER"]) {
-    env[`GIT_${who}_NAME`] = "blackfortress";
-    env[`GIT_${who}_EMAIL`] = "blackfortress@localhost";
-  }
-  return { env };
 }

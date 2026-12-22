@@ -8,7 +8,7 @@ import type { AffectedVersion, Ecosystem, Location, ScanOptions, ScanResult, Sev
 import type { IgnoreRule, Policy } from "../policy.js";
 import type { ScanHooks } from "../scan.js";
 
-export type FixPlanKind = "upgrade" | "rotate-secret" | "edit" | "replace-license" | "policy";
+export type FixPlanKind = "upgrade" | "remove" | "rotate-secret" | "edit" | "replace-license" | "policy";
 
 export interface FixPlan {
   /** Stable id derived from the grouped fingerprints: "fp-" plus 12 hex characters. */

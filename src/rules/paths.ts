@@ -19,6 +19,7 @@ const LOCKFILES = new Set([
   "uv.lock",
   "cargo.lock",
   "gemfile.lock",
+  "gems.locked",
   "composer.lock",
   "go.sum",
   "packages.lock.json",

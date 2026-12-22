@@ -96,6 +96,11 @@ export function isRestrictedRecord(v: { id?: string; database_specific?: Record<
   return typeof src === "string" && /chainguard|wolfi/i.test(src);
 }
 
+/** True once the record's withdrawal date has passed. A date that cannot be read does not hide an advisory. */
+export function isWithdrawn(v: { withdrawn?: unknown }, now: number = Date.now()): boolean {
+  return typeof v.withdrawn === "string" && Date.parse(v.withdrawn) <= now;
+}
+
 interface CacheEntry<T> {
   storedAt: number;
   data: T;
@@ -137,7 +142,7 @@ export class OsvClient {
     const pending: number[] = [];
     pkgs.forEach((p, i) => {
       const cached = this.readCache<string[]>(queryKey(p), this.o.queryTtlMs);
-      if (cached) {
+      if (Array.isArray(cached) && cached.every((id) => typeof id === "string")) {
         out[i] = cached.filter((id) => !DROPPED_ID.test(id));
         this.stats.cache++;
       } else pending.push(i);
@@ -184,10 +189,12 @@ export class OsvClient {
       const next: typeof active = [];
       results.forEach((r: unknown, k) => {
         const slot = active[k]!;
-        if (!isObj(r)) return;
-        const vulns = Array.isArray(r["vulns"]) ? r["vulns"] : [];
+        // A package nothing affects is answered with an empty object. Anything
+        // unreadable is no answer, and must not be taken for that one.
+        const vulns = isObj(r) ? (r["vulns"] ?? []) : null;
+        if (!isObj(r) || !Array.isArray(vulns)) throw new OsvError("malformed querybatch result");
         for (const v of vulns) {
-          if (!isObj(v) || typeof v["id"] !== "string") continue;
+          if (!isObj(v) || typeof v["id"] !== "string") throw new OsvError("malformed querybatch result");
           if (DROPPED_ID.test(v["id"])) {
             this.stats.dropped++;
             continue;
@@ -243,7 +250,7 @@ export class OsvClient {
       this.stats.dropped++;
       return { rec: null, reason: "restricted" };
     }
-    if (rec.withdrawn) return { rec: null, reason: "withdrawn" };
+    if (isWithdrawn(rec, this.o.now())) return { rec: null, reason: "withdrawn" };
     return { rec };
   }
 

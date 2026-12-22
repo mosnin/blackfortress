@@ -7,6 +7,7 @@
 // vectors are reported as present but unscored and callers fall back to the
 // advisory's own severity label.
 
+import { isMaliciousAdvisory } from "./malicious.js";
 import type { Severity } from "../model.js";
 
 export interface CvssScore {
@@ -161,6 +162,8 @@ export function severityFromLabel(label: unknown): Severity | null {
 }
 
 export interface SeverityInput {
+  id?: string;
+  aliases?: string[];
   severity?: { type?: string; score?: string }[];
   database_specific?: Record<string, unknown>;
   affected?: { ecosystem_specific?: Record<string, unknown>; database_specific?: Record<string, unknown> }[];
@@ -171,17 +174,19 @@ export interface SeverityDecision {
   /** The scored vector used, when the decision came from CVSS. */
   cvss?: { version: string; vector: string; score: number };
   /** Where the decision came from. */
-  basis: "cvss" | "database" | "ecosystem" | "default";
+  basis: "cvss" | "database" | "ecosystem" | "malicious" | "default";
   /** 0-1: how much the severity itself can be trusted. */
   confidence: number;
 }
 
 /**
- * Picks a severity for an OSV record: a computed CVSS v3 score first, then v2,
+ * Picks a severity for an OSV record: a known malicious package is always
+ * critical, whatever the record says or leaves out. Otherwise a computed CVSS v3 score first, then v2,
  * then the database label (GHSA severity), then ecosystem-specific labels,
  * then "medium" with low confidence. v4-only records use the label.
  */
 export function decideSeverity(rec: SeverityInput): SeverityDecision {
+  if (isMaliciousAdvisory({ id: rec.id, aliases: rec.aliases })) return { severity: "critical", basis: "malicious", confidence: 1 };
   const scored: CvssScore[] = [];
   for (const s of rec.severity ?? []) {
     if (typeof s?.score !== "string") continue;

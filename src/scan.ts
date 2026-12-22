@@ -30,12 +30,15 @@ import {
   type ScannerOutput,
   type Severity,
   type SourceFile,
+  type UnreadFile,
   type Verdict,
+  type WithheldFile,
 } from "./model.js";
 import { applyPolicy, loadPolicy, PolicyError, type Policy } from "./policy.js";
 import { VERSION } from "./version.js";
 import { defaultCacheDir, isInside } from "./safefs.js";
 import { combinedFix, compareVersions, normalizePyPIName, scaScanner } from "./sca/index.js";
+import { applyMaliciousRemedy } from "./sca/malicious.js";
 import { describeFixed, describeInstalled } from "./sca/fix.js";
 import { redactSecretsInText, secretsScanner } from "./secrets/index.js";
 import { sastScanner } from "./sast/index.js";
@@ -140,15 +143,18 @@ export async function runScanners(ctx: ScanContext, scanners: readonly Scanner[]
   });
 }
 
+/** Scanners that also get the files discovery kept from skipped directories: a committed secret or lockfile counts wherever it is. */
+const WIDE_SCANNERS: ReadonlySet<string> = new Set(["secrets", "sca"]);
+
 /**
  * Like runScanners, but files that discovery only kept because git tracks them
- * inside a skipped directory (inSkipDir) go to the secrets scanner alone.
+ * inside a skipped directory (inSkipDir) go to the secrets and sca scanners alone.
  */
 async function runScannersSplit(ctx: ScanContext, scanners: readonly Scanner[], now: () => Date): Promise<ScannerRun[]> {
   if (!ctx.files.some((f) => f.inSkipDir)) return runScanners(ctx, scanners, now);
   const narrow: ScanContext = { ...ctx, files: ctx.files.filter((f) => !f.inSkipDir) };
-  const wide = scanners.filter((s) => s.id === "secrets");
-  const rest = scanners.filter((s) => s.id !== "secrets");
+  const wide = scanners.filter((s) => WIDE_SCANNERS.has(s.id));
+  const rest = scanners.filter((s) => !WIDE_SCANNERS.has(s.id));
   const [a, b] = await Promise.all([runScanners(ctx, wide, now), runScanners(narrow, rest, now)]);
   const byScanner = new Map<Scanner, ScannerRun>([...a, ...b].map((r) => [r.scanner, r]));
   return scanners.map((s) => byScanner.get(s)!);
@@ -217,7 +223,8 @@ export function dedupeFindings(items: readonly Tagged[]): Finding[] {
     }
     out.push(t);
   }
-  return out.map((t) => t.finding);
+  // Last, so that no merge can lower a malicious package or give it an upgrade.
+  return applyMaliciousRemedy(out.map((t) => t.finding));
 }
 
 /**
@@ -415,7 +422,8 @@ const NOT_ATTEMPTED: ReadonlySet<string> = new Set(["disabled by policy", "not s
  * failed or ran partially, when no scanner was attempted at all (every one
  * disabled by policy or not selected), or when no file was examined. A
  * scanner that ran and found nothing to do ("no lockfiles found") does not
- * hold. pass: everything else.
+ * hold; the sca scanner reports partial when a lockfile or a manifest with
+ * dependencies was there but went unchecked. pass: everything else.
  */
 export function computeVerdict(findings: readonly Finding[], coverage: readonly ScannerCoverage[], failOn: Severity, filesExamined?: number): Verdict {
   if (findings.some((f) => !f.suppressed && severityAtLeast(f.severity, failOn))) return "fail";
@@ -544,8 +552,10 @@ export async function runScan(root: string, opts: Partial<ScanOptions> = {}, hoo
     log(`warning: the advisory cache ${options.cacheDir} is inside the scanned tree, so repository content can influence dependency results`);
   }
   const notScanned = emptyNotScanned();
-  const files = discoverFiles(absRoot, policy, { log, stats: notScanned });
-  const ctx: ScanContext = { root: absRoot, files, policy, options, log };
+  const unreadLockfiles: UnreadFile[] = [];
+  const withheldManifests: WithheldFile[] = [];
+  const files = discoverFiles(absRoot, policy, { log, stats: notScanned, unread: unreadLockfiles, withheld: withheldManifests });
+  const ctx: ScanContext = { root: absRoot, files, policy, options, unreadLockfiles, withheldManifests, now, log };
 
   let candidates = hooks.scanners ?? builtinScanners();
   if (!hooks.scanners && options.useExternal) {

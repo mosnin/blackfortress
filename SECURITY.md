@@ -22,4 +22,6 @@ Out of scope: findings BlackFortress misses or reports wrongly (open a normal is
 
 - Scanned files, advisories and external tool output are data. Nothing in them is executed.
 - `verify.commands` run through `sh -c` and are read only from `.blackfortress.json`, which the repository owner controls. They are never taken from findings, advisories or MCP arguments.
+- A lockfile, or a manifest with dependencies, that a scan did not check never counts as clean: the verdict is `hold` and the file is named, unless an ignore with a reason and an expiry accepts it. The cases this does not catch are listed in `docs/ARCHITECTURE.md`.
+- Known malicious packages are always critical and are never answered with an upgrade.
 - Secret values are never stored: snippets are redacted and fingerprints hash the value.

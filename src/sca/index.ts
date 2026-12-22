@@ -6,9 +6,13 @@
 // of the package the advisory hits, each with the smallest upgrade that
 // clears every advisory on it that its release line has a fix for.
 
-import { affectedVersions, type AffectedVersion, type Finding, type FixSuggestion, type PackageRef, type ScanContext, type Scanner, type ScannerOutput, type ScanInputs } from "../model.js";
+import { affectedVersions, type AffectedVersion, type Finding, type FixSuggestion, type PackageRef, type ScanContext, type Scanner, type ScannerOutput, type ScanInputs, type UnreadFile } from "../model.js";
+import { NOT_READ_RULE_ID, notReadIgnore } from "../policy.js";
 import { fingerprint } from "../fingerprint.js";
-import { parseLockfiles } from "./lockfiles.js";
+import { sha256 } from "../hash.js";
+import { parseLockfiles, type LockfileParseResult } from "./lockfiles.js";
+import { declaredBeside, findUnlockedManifests, isAsidePath, pinnedByRequirements } from "./manifests.js";
+import { applyMaliciousRemedy } from "./malicious.js";
 import { OsvClient, type OsvClientOptions, type OsvVuln, type VulnLookup } from "./osv.js";
 import { decideSeverity } from "./cvss.js";
 import { combinedFix, computeFix, describeFixed, describeInstalled, managerFor, type PackageManager } from "./fix.js";
@@ -19,6 +23,7 @@ export { OsvClient, isRestrictedRecord } from "./osv.js";
 export type { OsvVuln, OsvClientOptions, VulnLookup } from "./osv.js";
 export { cvss3BaseScore, cvss2BaseScore, decideSeverity, severityFromScore } from "./cvss.js";
 export { combinedFix, computeFix, smallestFix, isAffected, upgradeCommands } from "./fix.js";
+export { isMaliciousAdvisory, maliciousFix } from "./malicious.js";
 export { compareVersions } from "./version.js";
 
 const MAX_DESCRIPTION = 4000;
@@ -56,10 +61,12 @@ async function mapLimit<T, R>(items: T[], limit: number, fn: (t: T) => Promise<R
 
 export async function runSca(ctx: ScanContext, clientOptions: Partial<OsvClientOptions> = {}): Promise<ScannerOutput> {
   const t0 = Date.now();
-  const parsed = parseLockfiles(ctx.files);
+  const parsed = parseLockfiles(ctx.files, (ctx.withheldManifests ?? []).map((w) => w.file));
   for (const e of parsed.errors) ctx.log(`sca: ${e}`);
+  const unchecked = uncheckedFiles(ctx, parsed);
   if (parsed.lockfiles.length === 0) {
-    return { findings: [], coverage: { scanner: "sca", status: "skipped", detail: "no lockfiles found", filesExamined: 0, durationMs: Date.now() - t0 }, packages: [], advisorySource: "offline" };
+    const status = unchecked.open.length > 0 ? "partial" : "skipped";
+    return { findings: [], coverage: { scanner: "sca", status, ...notRead(unchecked.open), detail: ["no lockfiles found", ...unchecked.notes].join("; "), filesExamined: 0, durationMs: Date.now() - t0 }, packages: [], advisorySource: "offline" };
   }
   const client = new OsvClient({ cacheDir: ctx.options.cacheDir, offline: ctx.options.offline, log: ctx.log, ...clientOptions });
 
@@ -104,7 +111,7 @@ export async function runSca(ctx: ScanContext, clientOptions: Partial<OsvClientO
   }
 
   const findings: Finding[] = [];
-  let unknownRecords = 0;
+  const unknownRecords: string[] = [];
   for (const occurrences of groups.values()) {
     occurrences.sort((a, b) => compareVersions(a.ecosystem, a.version, b.version));
     const byAdvisory = new Map<string, AdvisoryHits>();
@@ -146,7 +153,7 @@ export async function runSca(ctx: ScanContext, clientOptions: Partial<OsvClientO
       return t.all.targetVersion !== undefined || !e.rec ? t.all : computeFix(p, [e.rec], managerOf(p.manifest));
     };
     for (const e of usable) {
-      if (!e.rec) unknownRecords++;
+      if (!e.rec) unknownRecords.push(`${e.id} for ${e.versions[0]!.manifest}`);
       findings.push(makeFinding(e, fixFor, managerOf(e.versions[0]!.manifest)));
     }
   }
@@ -154,17 +161,104 @@ export async function runSca(ctx: ScanContext, clientOptions: Partial<OsvClientO
   findings.sort((a, b) => (a.location?.path ?? "").localeCompare(b.location?.path ?? "") || (a.package?.name ?? "").localeCompare(b.package?.name ?? "") || a.ruleId.localeCompare(b.ruleId));
 
   const gaps: string[] = [];
-  if (unmatched > 0) gaps.push(`${unmatched} of ${queries.length} packages not matched against advisories${ctx.options.offline ? " (offline, not in cache)" : ""}`);
-  if (unknownRecords > 0) gaps.push(`${unknownRecords} advisory records unavailable`);
-  if (parsed.errors.length > 0) gaps.push(`${parsed.errors.length} lockfiles failed to parse`);
+  if (unmatched > 0) {
+    const where = parsed.packages.filter((p) => idsFor.get(`${p.ecosystem}\u0000${p.name}\u0000${p.version}`) === null).map((p) => p.manifest);
+    gaps.push(`${unmatched} of ${queries.length} packages not matched against advisories${ctx.options.offline ? " (offline, not in cache)" : ""} in ${capped(where)}`);
+  }
+  if (unknownRecords.length > 0) gaps.push(`${unknownRecords.length} advisory records unavailable: ${capped(unknownRecords)}`);
   const base = `${parsed.packages.length} packages from ${parsed.lockfiles.length} lockfiles, ${parsed.unresolved} unresolved (workspace, link, path, git or unpinned), ${findings.length} findings`;
-  const status = gaps.length > 0 ? "partial" : "ran";
+  const status = gaps.length > 0 || unchecked.open.length > 0 ? "partial" : "ran";
+  const notes = [...gaps, ...unchecked.notes];
   return {
-    findings,
-    coverage: { scanner: "sca", status, detail: gaps.length ? `${base}; ${gaps.join("; ")}` : base, filesExamined: parsed.lockfiles.length, durationMs: Date.now() - t0 },
+    findings: applyMaliciousRemedy(findings),
+    coverage: { scanner: "sca", status, ...(gaps.length === 0 ? notRead(unchecked.open) : {}), detail: [base, ...notes].join("; "), filesExamined: parsed.lockfiles.length, durationMs: Date.now() - t0 },
     packages: parsed.packages,
     advisorySource: advisorySource(client, ctx.options.offline),
   };
+}
+
+const notRead = (open: UnreadFile[]): { notRead?: UnreadFile[] } => (open.length > 0 ? { notRead: open } : {});
+
+const MAX_NAMED = 5;
+
+/** The distinct entries, joined, with a count instead of the rest when there are many. */
+function capped(list: readonly string[]): string {
+  const all = [...new Set(list)];
+  return all.slice(0, MAX_NAMED).join(", ") + (all.length > MAX_NAMED ? ` and ${all.length - MAX_NAMED} more` : "");
+}
+
+const named = (list: readonly UnreadFile[]): string => capped(list.map((g) => `${g.path} (${g.reason})`));
+
+/** U+FFFD means the text is not all there is to the file, so its hash would not prove it unchanged. */
+const withHash = (g: UnreadFile, text: string | undefined): UnreadFile => (text === undefined || text.includes("\uFFFD") ? g : { ...g, sha256: sha256(text) });
+
+/** Lockfiles that mean nothing without a package.json in the same directory. */
+const NEEDS_PACKAGE_JSON: ReadonlySet<string> = new Set(["package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml", "yarn.lock", "bun.lock"]);
+
+/**
+ * Every lockfile and manifest whose dependencies this scan did not check, as
+ * coverage notes. `open` has those no unexpired ignore accepts; they hold the scan.
+ */
+function uncheckedFiles(ctx: ScanContext, parsed: LockfileParseResult): { notes: string[]; open: UnreadFile[] } {
+  const withheld = ctx.withheldManifests ?? [];
+  const byPath = new Map([...withheld.map((w) => w.file), ...ctx.files].map((f) => [f.path, f]));
+  const readFile = (path: string): string | undefined => {
+    try {
+      return byPath.get(path)?.read();
+    } catch {
+      return undefined;
+    }
+  };
+  const all = new Map<string, string>();
+  const add = (g: UnreadFile): void => {
+    if (!all.has(g.path)) all.set(g.path, g.reason);
+  };
+  for (const g of ctx.unreadLockfiles ?? []) add(g);
+  const aside: UnreadFile[] = [];
+  for (const g of parsed.gaps) {
+    // Test input: a JavaScript package manager installs nothing from a lockfile that has no package.json beside it.
+    const slash = g.path.lastIndexOf("/") + 1;
+    if (NEEDS_PACKAGE_JSON.has(g.path.slice(slash)) && isAsidePath(g.path) && !byPath.has(`${g.path.slice(0, slash)}package.json`)) aside.push(g);
+    else add(g);
+  }
+
+  // A lockfile without a single package beside a manifest that has some.
+  const filled = new Set(parsed.packages.map((p) => p.manifest));
+  for (const path of parsed.lockfiles) {
+    const beside = filled.has(path) ? null : declaredBeside(path, readFile);
+    if (beside) add({ path, reason: `no packages in it, but ${beside.manifest} declares ${beside.count}` });
+  }
+
+  const pinned = pinnedByRequirements(parsed.packages);
+  for (const u of parsed.unpinned) {
+    const dir = u.path.slice(0, u.path.lastIndexOf("/") + 1);
+    // A real Python lockfile beside it, or a pin in a sibling file, says what gets installed.
+    if (["poetry.lock", "uv.lock", "Pipfile.lock"].some((n) => byPath.has(dir + n))) continue;
+    const loose = [...new Set(u.names)].filter((n) => !pinned.get(dir)?.has(n));
+    if (loose.length === 0) continue;
+    const gap = { path: u.path, reason: `${loose.length} ${loose.length === 1 ? "requirement" : "requirements"} without an exact version` };
+    if (byPath.get(u.path)?.inSkipDir || isAsidePath(u.path)) aside.push(gap);
+    else add(gap);
+  }
+  const manifests = findUnlockedManifests({ files: ctx.files, withheld, unread: new Set((ctx.unreadLockfiles ?? []).map((g) => g.path)), pinned });
+  for (const g of manifests.gaps) add(g);
+  aside.push(...manifests.aside);
+
+  const today = ctx.now?.() ?? new Date();
+  const open: UnreadFile[] = [];
+  const accepted: UnreadFile[] = [];
+  for (const [path, reason] of all) (notReadIgnore(ctx.policy, path, today) ? accepted : open).push({ path, reason });
+  for (const g of open) ctx.log(`sca: not checked: ${g.path}: ${g.reason}`);
+
+  const notes: string[] = [];
+  const broken = parsed.errors.length;
+  if (open.length > 0) {
+    notes.push(`dependencies not checked: ${named(open)}. To accept that, add an ignore with the path, ruleId ${NOT_READ_RULE_ID}, a reason and an expiry`);
+    if (broken > 0) notes.push(`${broken} lockfiles failed to parse`);
+  }
+  if (accepted.length > 0) notes.push(`not checked, accepted by an ignore: ${named(accepted)}`);
+  if (aside.length > 0) notes.push(`not checked, in test or example directories: ${named(aside)}`);
+  return { notes, open: open.map((g) => (byPath.has(g.path) ? withHash(g, readFile(g.path)) : g)) };
 }
 
 function advisorySource(client: OsvClient, offline: boolean): ScanInputs["advisorySource"] {
@@ -198,7 +292,8 @@ function makeFinding(e: AdvisoryHits, fixFor: FixLookup, manager: PackageManager
   const ruleId = ghsa ?? id;
   const refs = [id, ...aliases, ...(rec?.references ?? []).map((r) => r.url).filter((u): u is string => typeof u === "string")];
   const references = [...new Set(refs)];
-  const sev = rec ? decideSeverity(rec) : { severity: "medium" as const, basis: "default" as const, confidence: 0.5 };
+  // The id alone settles a malicious package, so this holds without the record too.
+  const sev = decideSeverity(rec ?? { id });
   const cweRaw = rec?.database_specific?.["cwe_ids"];
   const cwe = Array.isArray(cweRaw) ? cweRaw.filter((c): c is string => typeof c === "string") : [];
   const summary = rec?.summary?.trim() || (rec?.details ?? "").trim().split(/\r?\n/)[0]?.slice(0, 200) || (rec ? id : `${id} (advisory details unavailable offline)`);
@@ -217,7 +312,7 @@ function makeFinding(e: AdvisoryHits, fixFor: FixLookup, manager: PackageManager
     title: `${pkg.name}@${versionList.join(", ")}: ${summary}`,
     description: descParts.join("\n\n"),
     severity: sev.severity,
-    confidence: rec ? (sev.basis === "default" ? 0.8 : 0.95) : 0.6,
+    confidence: sev.basis === "malicious" ? 0.95 : rec ? (sev.basis === "default" ? 0.8 : 0.95) : 0.6,
     location: { path: pkg.manifest },
     package: pkg,
     references,
@@ -225,6 +320,6 @@ function makeFinding(e: AdvisoryHits, fixFor: FixLookup, manager: PackageManager
     source: "bf-sca",
   };
   if (cwe.length) f.cwe = cwe;
-  if ("cvss" in sev && sev.cvss) f.cvss = sev.cvss;
+  if (sev.cvss) f.cvss = sev.cvss;
   return f;
 }

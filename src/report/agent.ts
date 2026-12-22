@@ -97,7 +97,7 @@ export function toJsonForAgents(r: ScanResult): AgentReport {
     verdict: r.verdict,
     failOn: r.failOn,
     summary: r.summary,
-    coverage: r.coverage.map((c) => (c.detail ? { scanner: c.scanner, status: c.status, detail: clip(c.detail) } : { scanner: c.scanner, status: c.status })),
+    coverage: r.coverage.map((c) => (c.detail ? { scanner: c.scanner, status: c.status, detail: truncate(oneLine(c.detail), 1200) } : { scanner: c.scanner, status: c.status })),
     findings: [...r.findings].sort(compareFindings).map((f) => agentFinding(f, r.inputs.root)),
     inputSha256: r.inputs.inputSha256,
     resultSha256: r.resultSha256,

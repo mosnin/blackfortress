@@ -167,3 +167,21 @@ test("a smaller step that clears part of the advisories is named", () => {
     cleanup(root);
   }
 });
+
+test("a known malicious package gets a removal for a person, never an upgrade", () => {
+  const root = tempRepo({ "package-lock.json": "{}", "package.json": "{}" });
+  try {
+    const bad: PackageRef = { ecosystem: "npm", name: "mal-synthetic", version: "1.0.0", manifest: "package-lock.json", direct: true };
+    // Even when the findings name a target, as an older scan result can.
+    const plans = planFixes(result([dep("GHSA-1111-1111-1111", bad, "1.0.1", "critical"), dep("MAL-2026-0001", bad, "1.0.1", "critical")]), root);
+    assert.equal(plans.length, 1);
+    const p = plans[0]!;
+    assert.deepEqual([p.kind, p.automatable, p.requiresHuman, p.commands], ["remove", false, true, []]);
+    assert.equal(p.package!.targetVersion, undefined);
+    assert.equal(p.package!.versions!.some((v) => v.targetVersion !== undefined), false);
+    assert.match(p.steps.join("\n"), /Rotate every credential/);
+    assert.doesNotMatch(p.steps.join("\n") + p.title, /1\.0\.1/);
+  } finally {
+    cleanup(root);
+  }
+});

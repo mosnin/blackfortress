@@ -11,6 +11,13 @@
       "reason": "The AWS documentation example key (ends in EXAMPLE), used on purpose to test that it gets low confidence. Not a credential.",
       "expires": "2027-12-19",
       "owner": "mosnin"
+    },
+    {
+      "ruleId": "BF-SCA-NOT-READ",
+      "path": "test/fixtures/**",
+      "reason": "Lockfiles written as scanner test input, some of them vulnerable on purpose. Nothing installs from them, so they are excluded and not checked.",
+      "expires": "2027-12-19",
+      "owner": "mosnin"
     }
   ],
   "licenses": {

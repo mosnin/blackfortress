@@ -6,12 +6,13 @@
 // becomes a skipped group with the reason, never a silent omission.
 
 import { posixDirname } from "../harness/util.js";
-import { sha256 } from "../hash.js";
+import { canonicalJson, sha256 } from "../hash.js";
 import { affectedVersions, SEVERITY_ORDER, severityAtLeast, type Finding, type ScanResult, type Severity } from "../model.js";
 import { managerFor } from "../sca/fix.js";
+import { isMaliciousAdvisory, maliciousFix } from "../sca/malicious.js";
 import { compareSemver, sameLine } from "../sca/version.js";
 import { isExactVersion, isPackageName } from "./range.js";
-import { BRANCH_PREFIX, type FixOptions, type NodeManager, type VersionMove } from "./types.js";
+import { BRANCH_PREFIX, type AdvisoryRef, type FixOptions, type FixReasonCode, type NodeManager, type VersionMove } from "./types.js";
 
 export interface Target {
   manifest: string;
@@ -30,17 +31,18 @@ export interface Group {
   targets: Target[];
   /** Set when nothing will be attempted. */
   skip?: string;
+  code?: FixReasonCode;
 }
 
 export class SelectionError extends Error {
   readonly code = "BF_INVALID_INPUT";
 }
 
-function maxSeverity(fs: readonly Finding[]): Severity {
+export function maxSeverity(fs: readonly Finding[]): Severity {
   return fs.reduce<Severity>((a, f) => (SEVERITY_ORDER[f.severity] > SEVERITY_ORDER[a] ? f.severity : a), "info");
 }
 
-function movesOf(fs: readonly Finding[]): VersionMove[] {
+export function movesOf(fs: readonly Finding[]): VersionMove[] {
   const out = new Map<string, VersionMove>();
   for (const f of fs) {
     for (const v of affectedVersions(f.package!)) {
@@ -55,6 +57,23 @@ function movesOf(fs: readonly Finding[]): VersionMove[] {
     }
   }
   return [...out.values()].sort((a, b) => a.manifest.localeCompare(b.manifest) || compareSemver(a.from, b.from));
+}
+
+/**
+ * The refusal for a package with a known malicious release, or null. The whole
+ * package is refused: an update for one of its other advisories would take the
+ * malware out of the lockfile and make the case look closed.
+ */
+function malware(fs: readonly Finding[]): string | null {
+  const bad = fs.filter((f) => isMaliciousAdvisory(f));
+  if (bad.length === 0) return null;
+  const versions = [...new Set(bad.flatMap((f) => affectedVersions(f.package!).map((v) => v.version)))].sort(compareSemver);
+  return `${maliciousFix({ name: bad[0]!.package!.name, version: versions.join(", ") }).summary} bf fix does not do this for you (${[...new Set(bad.map((f) => f.ruleId))].join(", ")}).`;
+}
+
+/** The advisories behind some findings, worst first. */
+export function advisoryRefs(fs: readonly Finding[]): AdvisoryRef[] {
+  return fs.map((f) => ({ id: f.ruleId, severity: f.severity, title: f.title, fingerprint: f.fingerprint })).sort((a, b) => SEVERITY_ORDER[b.severity] - SEVERITY_ORDER[a.severity] || a.id.localeCompare(b.id));
 }
 
 /** Why one finding cannot be fixed by this tool, or null. */
@@ -72,13 +91,14 @@ function obstacle(f: Finding, allowMajor: boolean): string | null {
   return null;
 }
 
-export function selectGroups(baseline: ScanResult, opts: Pick<FixOptions, "fingerprints" | "packages" | "severity" | "allowMajor">): Group[] {
-  const active = baseline.findings.filter((f) => f.kind === "dependency" && f.package !== undefined && !f.suppressed);
+export function selectGroups(baseline: ScanResult, opts: Pick<FixOptions, "fingerprints" | "packages" | "severity" | "allowMajor">, manifest?: string): Group[] {
+  const everywhere = baseline.findings.filter((f) => f.kind === "dependency" && f.package !== undefined && !f.suppressed);
   const fps = opts.fingerprints && opts.fingerprints.length > 0 ? new Set(opts.fingerprints) : null;
   if (fps) {
-    const missing = [...fps].filter((fp) => !active.some((f) => f.fingerprint === fp));
+    const missing = [...fps].filter((fp) => !everywhere.some((f) => f.fingerprint === fp));
     if (missing.length > 0) throw new SelectionError(`no active dependency finding at the base commit has fingerprint ${missing.join(", ")}`);
   }
+  const active = manifest === undefined ? everywhere : everywhere.filter((f) => f.package!.manifest === manifest);
   const names = opts.packages && opts.packages.length > 0 ? new Set(opts.packages) : null;
   const threshold = opts.severity ?? (fps || names ? "info" : baseline.failOn);
   const selected = active.filter((f) => (!fps || fps.has(f.fingerprint)) && (!names || names.has(f.package!.name)) && severityAtLeast(f.severity, threshold));
@@ -88,6 +108,11 @@ export function selectGroups(baseline: ScanResult, opts: Pick<FixOptions, "finge
   const groups: Group[] = [];
   for (const key of keys) {
     const all = active.filter((f) => f.package!.ecosystem + "\0" + f.package!.name === key);
+    const refusal = malware(all);
+    if (refusal !== null) {
+      groups.push({ ...groupOf(all, refusal), code: "malicious" });
+      continue;
+    }
     const fixable: Finding[] = [];
     const blocked = new Map<string, Finding[]>();
     for (const f of all) {
@@ -96,12 +121,15 @@ export function selectGroups(baseline: ScanResult, opts: Pick<FixOptions, "finge
       // Advisories that were not selected do not count against the run.
       else if (selected.includes(f)) blocked.set(why, [...(blocked.get(why) ?? []), f]);
     }
-    const first = all[0]!.package!;
-    const make = (fs: Finding[], skip?: string): Group => ({ package: first.name, ecosystem: first.ecosystem, severity: maxSeverity(fs), findings: fs, moves: movesOf(fs), targets: skip === undefined ? targetsOf(fs) : [], ...(skip === undefined ? {} : { skip }) });
-    if (fixable.some((f) => selected.includes(f))) groups.push(make(fixable));
-    for (const [why, fs] of blocked) groups.push(make(fs, why));
+    if (fixable.some((f) => selected.includes(f))) groups.push(groupOf(fixable));
+    for (const [why, fs] of blocked) groups.push(groupOf(fs, why));
   }
   return groups.sort((a, b) => SEVERITY_ORDER[b.severity] - SEVERITY_ORDER[a.severity] || a.package.localeCompare(b.package) || Number(a.skip !== undefined) - Number(b.skip !== undefined));
+}
+
+function groupOf(fs: Finding[], skip?: string): Group {
+  const first = fs[0]!.package!;
+  return { package: first.name, ecosystem: first.ecosystem, severity: maxSeverity(fs), findings: fs, moves: movesOf(fs), targets: skip === undefined ? targetsOf(fs) : [], ...(skip === undefined ? {} : { skip }) };
 }
 
 function targetsOf(fs: readonly Finding[]): Target[] {
@@ -121,7 +149,48 @@ export function lockDirOf(t: Target): string {
 
 /** Stable for the same package, scan root and set of advisories, so a rerun finds its own branch. */
 export function branchName(g: Group, scanPrefix: string): string {
-  const slug = g.package.replace(/^@/, "").replace(/[^A-Za-z0-9.-]+/g, "-").replace(/\.{2,}/g, ".").replace(/^[.-]+|(?:\.lock|[.-])+$/g, "").slice(0, 60) || "package";
+  const slug = slugOf(g.package, 60);
   const id = sha256([g.package, scanPrefix, ...g.findings.map((f) => f.fingerprint).sort()].join("\n")).slice(0, 8);
   return `${BRANCH_PREFIX}${slug}-${id}`;
+}
+
+function slugOf(text: string, max: number): string {
+  return text.replace(/^@/, "").replace(/[^A-Za-z0-9.-]+/g, "-").replace(/\.{2,}/g, ".").replace(/^[.-]+|(?:\.lock|[.-])+$/g, "").slice(0, max) || "package";
+}
+
+/**
+ * The name of a lockfile group's branch, in parts. `scope` stands for the
+ * lockfile, `set` for the lockfile and the advisories. Together with the base
+ * commit they let a later run tell the pull request it replaces (same scope,
+ * older base) and one a person turned down (same set).
+ */
+export interface LockBranch {
+  name: string;
+  scope: string;
+  set: string;
+}
+
+const LOCK_BRANCH = /^blackfortress\/fix-lock-.+-([0-9a-f]{8})-([0-9a-f]{8})-[0-9a-f]{8}$/;
+
+export function lockBranch(lockPath: string, groups: readonly Group[], asked: Pick<FixOptions, "allowMajor">, base: string): LockBranch {
+  const scope = sha256(lockPath).slice(0, 8);
+  const set = sha256([lockPath, ...new Set(groups.flatMap((g) => g.findings.map((f) => f.fingerprint)).sort())].join("\n")).slice(0, 8);
+  // The same advisories are cleared in another way when new major versions are allowed.
+  return { name: `${BRANCH_PREFIX}lock-${slugOf(lockPath, 40)}${asked.allowMajor ? "-major" : ""}-${scope}-${set}-${base.slice(0, 8)}`, scope, set };
+}
+
+/** True for two branches of a lockfile group that differ in the base commit alone. */
+export function sameButBase(a: string, b: string): boolean {
+  return a.slice(0, -8) === b.slice(0, -8);
+}
+
+/** Stands for the options that decide what a lockfile group covers. */
+export function askedFor(asked: Pick<FixOptions, "fingerprints" | "packages" | "severity" | "failOn" | "max" | "allowMajor">): string {
+  const sorted = (l: readonly string[] | undefined): string[] | null => (l && l.length > 0 ? [...new Set(l)].sort() : null);
+  return sha256(canonicalJson([sorted(asked.fingerprints), sorted(asked.packages), asked.severity ?? null, asked.failOn ?? null, asked.max ?? null, asked.allowMajor === true])).slice(0, 8);
+}
+
+export function parseLockBranch(name: string): LockBranch | null {
+  const m = LOCK_BRANCH.exec(name);
+  return m ? { name, scope: m[1]!, set: m[2]! } : null;
 }

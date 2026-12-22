@@ -10,6 +10,9 @@ import { runScan } from "../../src/scan.js";
 import { strictestSeverity, verifyFix, weakenedCoverage } from "../../src/harness/verify.js";
 import { computeResultSha256 } from "../../src/baseline.js";
 import type { PackageRef, ScanResult } from "../../src/model.js";
+import type { IgnoreRule } from "../../src/policy.js";
+import { createScaScanner } from "../../src/sca/index.js";
+import { startStub } from "../sca/osv-stub.js";
 import { documentHashValid, git } from "../../src/harness/util.js";
 import { cleanup, gitAvailable, gitInit, hooksWith, markerScanner, stubSca, tempRepo, writeFiles } from "./helpers.js";
 
@@ -266,6 +269,59 @@ test("strictestSeverity and weakenedCoverage", () => {
   assert.deepEqual(weakenedCoverage(JSON.stringify({ scanners: { disable: ["sast"] } }), { scanners: { disable: ["sast"] }, exclude: [] }), []);
   const w = weakenedCoverage(null, { scanners: { disable: ["secrets"] }, exclude: ["src/**"] });
   assert.equal(w.length, 2);
+  // An ignore that accepts unread files hides like an exclude does.
+  const ignore = (over: Partial<IgnoreRule> = {}): IgnoreRule => ({ ruleId: "BF-SCA-NOT-READ", path: "svc/bun.lockb", reason: "x", expires: "2027-06-01", ...over });
+  const added = (ref: IgnoreRule[], now: IgnoreRule[]): number => weakenedCoverage(JSON.stringify({ ignores: ref }), { scanners: { disable: [] }, exclude: [], ignores: now }).length;
+  assert.equal(added([], [ignore()]), 1);
+  assert.equal(added([], [ignore({ ruleId: undefined })]), 1);
+  assert.equal(added([ignore()], [ignore()]), 0);
+  assert.equal(added([ignore({ expires: "2026-01-01" })], [ignore()]), 1);
+  assert.equal(added([ignore()], [ignore({ path: "**" })]), 1);
+  assert.equal(added([], [ignore({ ruleId: "GHSA-aaaa-aaaa-aaaa" })]), 0);
+});
+
+test("a dependency finding does not count as fixed when its lockfile is gone and the manifest is not", { skip: !gitAvailable() }, async () => {
+  const id = "GHSA-aaaa-bbbb-cccc";
+  const stub = await startStub({ query: (q) => ({ vulns: q.package.name === "evil" ? [{ id }] : [] }), vulns: { [id]: { id, summary: "x", database_specific: { severity: "CRITICAL" }, affected: [{ package: { ecosystem: "npm", name: "evil" }, versions: ["1.0.0"] }] } } });
+  const pkgs = (name: string): string => JSON.stringify({ lockfileVersion: 3, packages: { "": { dependencies: { [name]: "1.0.0" } }, [`node_modules/${name}`]: { version: "1.0.0" } } });
+  const declares = (name: string): string => JSON.stringify({ name: "s", dependencies: { [name]: "1.0.0" } });
+  const NOT_READ = { ".blackfortress.json": JSON.stringify({ ignores: [{ ruleId: "BF-SCA-NOT-READ", path: "svc/**", reason: "kept elsewhere", expires: "2099-01-01" }] }) };
+  const run = async (after: Record<string, string>, keepManifest: boolean, policyAtBase: Record<string, string> = {}): Promise<[string, string]> => {
+    const root = tempRepo({ "requirements.txt": "a==1.0\n", "svc/package.json": declares("evil"), "svc/package-lock.json": pkgs("evil"), ...policyAtBase });
+    const outside = tempRepo();
+    try {
+      const hooks = () => hooksWith([createScaScanner({ baseUrl: stub.url })]);
+      const scanOptions = { cacheDir: join(outside, "cache") };
+      gitInit(root);
+      const before = await runScan(root, scanOptions, hooks());
+      assert.equal(before.verdict, "fail");
+      const baseline = join(outside, "baseline.json");
+      writeFileSync(baseline, JSON.stringify(before));
+      rmSync(join(root, "svc/package-lock.json"));
+      if (!keepManifest) rmSync(join(root, "svc/package.json"));
+      writeFiles(root, after);
+      const r = await verifyFix({ root, baseline, baselineSha256: before.resultSha256, evidenceRoot: outside, scanOptions, scanHooks: hooks() });
+      return [r.verdict, r.reasons.join("; ")];
+    } finally {
+      cleanup(root);
+      cleanup(outside);
+    }
+  };
+  try {
+    const accepted = await run(NOT_READ, true);
+    assert.equal(accepted[0], "rejected", accepted[1]);
+    assert.match(accepted[1], /ignores that accept unread files added \(svc\/\*\*\)/);
+    // The base may accept unread files; that says nothing about this finding.
+    const already = await run({}, true, NOT_READ);
+    assert.equal(already[0], "hold", already[1]);
+    assert.match(already[1], /gone together with the lockfile, but svc\/package\.json declares 1 dependency/);
+    for (const [after, keep] of <[Record<string, string>, boolean][]>[[{}, false], [{ "svc/package.json": declares("good"), "svc/npm-shrinkwrap.json": pkgs("good") }, true]]) {
+      const ok = await run(after, keep);
+      assert.equal(ok[0], "verified", ok[1]);
+    }
+  } finally {
+    await stub.close();
+  }
 });
 
 test("evidenceRoot keeps the evidence elsewhere; a failing setup step rejects before any command runs", async () => {
@@ -332,6 +388,23 @@ test("a known finding that now covers more installed versions is rejected; one t
     const moved = await verify();
     assert.equal(moved.verdict, "verified", moved.reasons.join());
     assert.ok(moved.notes.some((n) => n.includes("now installed at 1.0.1 instead of 1.0.0")), moved.notes.join());
+  } finally {
+    cleanup(root);
+  }
+});
+
+test("malware that is gone from the lockfile still leaves a warning", async () => {
+  const root = tempRepo({ "a.js": "fine();\n" });
+  const pkg: PackageRef = { ecosystem: "npm", name: "mal-synthetic", version: "1.0.0", manifest: "package-lock.json" };
+  const state = { packages: [] as PackageRef[], advisories: [{ id: "MAL-2026-0001", pkg }] };
+  try {
+    const hooks = () => hooksWith([stubSca(state)]);
+    const pin = (await runScan(root, {}, hooks())).resultSha256;
+    writeFiles(root, { [BASELINE]: JSON.stringify(await runScan(root, {}, hooks())) });
+    state.advisories = [];
+    const r = await verifyFix({ root, baseline: BASELINE, baselineSha256: pin, scanHooks: hooks() });
+    assert.equal(r.verdict, "verified", r.reasons.join("; "));
+    assert.ok(r.notes.some((n) => /mal-synthetic was a known malicious package.*rotate/s.test(n)), r.notes.join("\n"));
   } finally {
     cleanup(root);
   }

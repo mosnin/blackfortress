@@ -142,6 +142,24 @@ function ignoreMatches(rule: IgnoreRule, f: Finding): boolean {
   return true;
 }
 
+/** The rule id an ignore names to accept that a lockfile or manifest is not checked, and nothing else. */
+export const NOT_READ_RULE_ID = "BF-SCA-NOT-READ";
+
+/**
+ * The ignore that accepts leaving the dependencies of `path` unchecked: it
+ * must name the path, be unexpired, and either name no rule (then it accepts
+ * every finding there too) or name NOT_READ_RULE_ID.
+ */
+export function notReadIgnore(policy: Policy, path: string, today: Date = new Date()): IgnoreRule | undefined {
+  const todayIso = today.toISOString().slice(0, 10);
+  return policy.ignores.find((r) => r.expires >= todayIso && acceptsNotRead(r) && policyGlobMatcher(r.path!).test(path));
+}
+
+/** True for ignores that accept unread files at their path. */
+export function acceptsNotRead(r: Pick<IgnoreRule, "fingerprint" | "ruleId" | "path">): boolean {
+  return !r.fingerprint && (!r.ruleId || r.ruleId === NOT_READ_RULE_ID) && !!r.path;
+}
+
 /**
  * Applies ignores. Returns the findings with `suppressed` set where an active
  * ignore matches, plus policy findings for expired or over-long ignores.

@@ -325,7 +325,7 @@ const prepareFix: ToolDef = {
   name: "prepare_fix",
   title: "Prepare a dependency fix",
   description:
-    "Fixes vulnerable npm and pnpm dependencies on a new local branch per package: updates manifests and the lockfile in a temporary git work tree made from HEAD, re-scans to verify, commits to blackfortress/fix-<package>-<hash> and writes a patch and evidence under .blackfortress/. The checkout and index are not touched, uncommitted changes are not included, lifecycle scripts do not run, and nothing is pushed. Tests are not run: a verified result says the advisories are gone, not that the software still works.",
+    "Fixes vulnerable npm and pnpm dependencies on a new local branch per package: updates manifests and the lockfile in a temporary git work tree made from HEAD, re-scans to verify, commits to blackfortress/fix-<package>-<hash> (or with group lockfile to one blackfortress/fix-lock-... branch per lockfile) and writes a patch and evidence under .blackfortress/. The checkout and index are not touched, uncommitted changes are not included, lifecycle scripts do not run, and nothing is pushed. Known malicious packages are never upgraded: they are skipped with instructions for a person. Tests are not run: a verified result says the advisories are gone, not that the software still works.",
   inputSchema: {
     type: "object",
     properties: {
@@ -333,7 +333,8 @@ const prepareFix: ToolDef = {
       fingerprints: { type: "array", items: { type: "string", pattern: FP_PATTERN }, maxItems: 100, description: "Fix the packages these findings are about." },
       packages: { type: "array", items: { type: "string", minLength: 1, maxLength: 214 }, maxItems: 100, description: "Fix these packages by name." },
       severity: { type: "string", enum: SEVERITIES, description: "Minimum severity that selects a package. Defaults to the policy's failOn, or everything when fingerprints or packages are given." },
-      max: { type: "integer", minimum: 1, maximum: 100, description: "Attempt at most this many packages, most severe first. Default 10." },
+      group: { type: "string", enum: ["lockfile"], description: "Put every update that holds up on one branch per lockfile instead of one branch per package. Faster for many packages, and the updates are checked together. Each package's result is in members." },
+      max: { type: "integer", minimum: 1, maximum: 100, description: "Attempt at most this many packages, most severe first. Default 10, or 100 with group." },
       allowMajor: { type: "boolean", description: "Allow upgrades across a breaking release line. Only when a person asked for it." },
       dryRun: { type: "boolean", description: "Return the plan and create nothing." },
       offline: { type: "boolean", description: "Use only cached advisories and cached package metadata." },
@@ -345,7 +346,8 @@ const prepareFix: ToolDef = {
   async handler(args, ctx) {
     const root = rootFor(ctx, str(args, "path"));
     const { runFix } = await loadFix();
-    const opts: Parameters<typeof runFix>[0] = { root, allowedRoots: ctx.roots, log: ctx.log, max: typeof args["max"] === "number" ? args["max"] : 10 };
+    const opts: Parameters<typeof runFix>[0] = { root, allowedRoots: ctx.roots, log: ctx.log, max: typeof args["max"] === "number" ? args["max"] : args["group"] === "lockfile" ? 100 : 10 };
+    if (args["group"] === "lockfile") opts.group = "lockfile";
     if (Array.isArray(args["fingerprints"])) opts.fingerprints = args["fingerprints"] as string[];
     if (Array.isArray(args["packages"])) opts.packages = args["packages"] as string[];
     const severity = str(args, "severity");

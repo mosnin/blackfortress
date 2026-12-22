@@ -58,7 +58,7 @@ function coverageTable(r: ScanResult): string[] {
   const lines = ["| Scanner | Status | Files | Duration | Detail |", "|---|---|---|---|---|"];
   for (const c of r.coverage) {
     lines.push(
-      `| ${escapeMarkdown(c.scanner)} | ${c.status} | ${c.filesExamined ?? ""} | ${c.durationMs !== undefined ? `${c.durationMs} ms` : ""} | ${escapeMarkdown(truncate(c.detail ?? "", 200))} |`,
+      `| ${escapeMarkdown(c.scanner)} | ${c.status} | ${c.filesExamined ?? ""} | ${c.durationMs !== undefined ? `${c.durationMs} ms` : ""} | ${escapeMarkdown(truncate(c.detail ?? "", 1200))} |`,
     );
   }
   if (r.coverage.length === 0) lines.push("| (none) | | | | |");
@@ -121,7 +121,7 @@ export function toMarkdown(r: ScanResult, opts: MarkdownOptions = {}): string {
   const ns = r.inputs.notScanned;
   if (ns) {
     const parts = [
-      ns.skipDirs ? `${ns.skipDirs} skipped directories (node_modules, vendor, dist, build, ...; git-tracked files there are still checked for secrets)` : "",
+      ns.skipDirs ? `${ns.skipDirs} skipped directories (node_modules, vendor, dist, build, ...; git-tracked files there are still checked for secrets, and git-tracked lockfiles for vulnerable packages)` : "",
       ns.excluded ? `${ns.excluded} paths excluded by policy` : "",
       ns.gitignored ? `${ns.gitignored} gitignored files` : "",
       ns.tooLarge ? `${ns.tooLarge} files over the size limit` : "",

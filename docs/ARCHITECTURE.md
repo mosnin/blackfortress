@@ -18,7 +18,7 @@ src/
   scan.ts           orchestrator: runs scanners, dedupes, applies policy, computes verdict and hashes
   baseline.ts       new / existing / fixed / regressed comparison between two scans
   index.ts          library entry point
-  sca/              lockfile parsers, OSV client with cache, CVSS scoring, upgrade targets
+  sca/              lockfile parsers, OSV client with cache, CVSS scoring, upgrade targets, malicious.ts for known malware, manifests.ts for dependencies no lockfile pins
   secrets/          secret rules, entropy check, redaction; shape.ts tells typed stand-ins from generated values
   sast/             code rules for JS/TS, Python, Go, Ruby, PHP, Java and shell; sql.ts judges SQL built from strings
   config/           Dockerfile, GitHub Actions, Kubernetes, Terraform, Compose, npmrc rules
@@ -41,9 +41,9 @@ Every module imports types only from `model.ts`, `policy.ts`, `hash.ts` and `fin
 
 | Module | Export | Contract |
 |---|---|---|
-| `discover.ts` | `discoverFiles(root: string, policy: Policy): SourceFile[]` | Relative POSIX paths, sorted. Skips `.git`, `node_modules`, `vendor`, `dist`, `build`, `.venv`, `target`, `.blackfortress`, policy excludes and `.gitignore` matches. Skips files over 2 MiB and binary files (NUL byte in the first 8 KiB). Never follows symlinks. Lockfiles are always included even when gitignored. Git-tracked files inside the skipped directories (except `.git`) are returned with `inSkipDir: true`; the orchestrator hands them to the secrets scanner only. Optional `stats` collects `NotScannedCounts`. |
-| `sca/index.ts` | `scaScanner: Scanner` | Emits `packages` and one `dependency` finding per (manifest, package, advisory). `package.version` is the lowest affected version; `package.affected` lists every affected installed version with its path and `targetVersion`. For npm and crates.io a target stays on the installed release line when that line has a fix. `ruleId` is the advisory id (GHSA preferred, else OSV id). Coverage `partial` when any package could not be matched (offline without cache, network error). |
-| `sca/lockfiles.ts` | `parseLockfiles(files: SourceFile[]): { packages: PackageRef[]; errors: string[] }` | package-lock.json v1 to v3, npm-shrinkwrap.json, pnpm-lock.yaml v5 to v9, yarn.lock v1 and berry, bun.lock (text), requirements*.txt pins, Pipfile.lock, poetry.lock, uv.lock, go.mod plus go.sum, Cargo.lock, Gemfile.lock, composer.lock. |
+| `discover.ts` | `discoverFiles(root: string, policy: Policy): SourceFile[]` | Relative POSIX paths, sorted. Skips `.git`, `node_modules`, `vendor`, `dist`, `build`, `.venv`, `target`, `.blackfortress`, policy excludes and `.gitignore` matches. Skips files over 2 MiB and binary files (NUL byte in the first 8 KiB). Never follows symlinks. Lockfiles are always included even when gitignored, and `.gitignore` does not apply to files git tracks. Git-tracked files inside the skipped directories (except `.git`) are returned with `inSkipDir: true`; the orchestrator hands them to the secrets scanner, and the lockfiles among them to the sca scanner, and to no other. Without git, lockfiles in `vendor`, `dist`, `build` and `target` are read. Optional `stats` collects `NotScannedCounts`; optional `unread` collects every lockfile that was found but not handed out, with the reason; optional `withheld` collects manifests that are not scanned, for the sca scanner alone. |
+| `sca/index.ts` | `scaScanner: Scanner` | Emits `packages` and one `dependency` finding per (manifest, package, advisory). `package.version` is the lowest affected version; `package.affected` lists every affected installed version with its path and `targetVersion`. For npm and crates.io a target stays on the installed release line when that line has a fix. `ruleId` is the advisory id (GHSA preferred, else OSV id). A known malicious package is `critical`, see below. Coverage `partial` when any package could not be matched (offline without cache, network error), any advisory record is unavailable, or any lockfile or manifest went unchecked, see below. |
+| `sca/lockfiles.ts` | `parseLockfiles(files: SourceFile[]): { packages, errors, gaps, unpinned, ... }` | package-lock.json v1 to v3, npm-shrinkwrap.json, pnpm-lock.yaml v5 to v9, yarn.lock v1 and berry, bun.lock (text), requirements*.txt pins, Pipfile.lock, poetry.lock, uv.lock, go.mod plus go.sum, Cargo.lock, Gemfile.lock and gems.locked, composer.lock. When an npm download URL names another release than its entry, both are matched. `gaps` names files that were not read in full. |
 | `sca/osv.ts` | `class OsvClient` | `querybatch` then `vulns/{id}` with a disk cache under `cacheDir` (24 h TTL for queries, 7 d for records). `cacheDir` defaults to a per-user directory (`BF_CACHE_DIR`, else `$XDG_CACHE_HOME/blackfortress`, else `~/.cache/blackfortress`, mode 0700), never inside the scanned tree. Entries stamped in the future are ignored. Drops records from sources whose data license forbids commercial use (Chainguard, Wolfi: ids `CGA-`, `WOLFI-`). |
 | `secrets/index.ts` | `secretsScanner: Scanner` | Never stores a secret: `snippet` is redacted, the fingerprint hashes the value. Provider tokens keep their severity everywhere, at half confidence in test, example and documentation paths. There, generic secrets and header credentials are low. Database URLs are rated by their most exposed host and their password. |
 | `sast/index.ts` | `sastScanner: Scanner` | Line and token rules with CWE ids; comments are ignored, test and example paths halve the confidence. Severity is lowered, with the reason in the description, for SQL that inserts only identifiers (`sast/sql.ts` reads where they come from, in the same file), and for weak hashes or random numbers near security words in test code or beside the Pwned Passwords range API; inline `bf-ignore: RULE reason` suppresses. |
@@ -63,6 +63,32 @@ A finding is one problem, not one occurrence, so its fingerprint stays stable as
 - `otherLocations` lists further places with the same fingerprint. The severity is the worst among them.
 
 Because the fingerprint does not change when another affected version appears, `verifyFix` and the routine compare the version lists as well: a fix that adds vulnerable versions is rejected or noted, and the routine reports `versionChanges`.
+
+## Dependencies that were not checked
+
+The sca scanner reports `partial`, so the verdict is `hold`, and names the file when:
+
+- a lockfile was left out: excluded by policy, over 64 MiB, not UTF-8 text, a symlink to something that is not itself scanned, or left out by a sparse checkout;
+- its format is not supported: a newer or older format version, or one of `bun.lockb`, `deno.lock`, `pdm.lock`, `pylock.toml`, `packages.lock.json`, `gradle.lockfile`, `pubspec.lock`, `mix.lock`, `Podfile.lock`, `Package.resolved`. Packages that can still be read from a newer version are matched as well;
+- it does not parse, holds merge conflict markers, is truncated or emptied (it refers to packages it does not list, or its closing section is missing), has entries without a readable version, or has npm entries whose download URL names another release than the entry does;
+- a manifest declares dependencies and no lockfile covers it: `package.json`, `pyproject.toml`, `Pipfile`, `Cargo.toml`, `Gemfile`, `gems.rb`, `composer.json`, `pom.xml`, `build.gradle`, `build.gradle.kts`, `packages.config`, `Directory.Packages.props`, `Directory.Build.props`, `Directory.Build.targets` and .NET project files. This includes manifests that are excluded by policy, too large, UTF-16 or symlinks. A lockfile further up covers it only when it lists the project as a member. When that lockfile cannot be read, the workspace globs beside it decide;
+- a requirements file has requirements without an exact version, and neither a Python lockfile nor another requirements file beside it pins them.
+
+The last two are named in the coverage detail but do not hold the scan in directories for tests, examples, documentation, templates, fuzzing and benchmarks. A lockfile there does count, except an npm, pnpm, yarn or bun one that cannot be read in full and has no `package.json` beside it: that is test input, nothing installs from it. Optional dependencies in a `pyproject.toml` whose runtime dependencies are `dynamic` do not count when a requirements file beside it has pins.
+
+When unread files are the only gap, `coverage.notRead` lists them, with a hash of those whose text could be read. `verifyFix` uses it: a fix is confirmed although the scan is partial when the same files were unread in the baseline, did not change, and the fixed file is not among them.
+
+To accept a gap, add an entry to `ignores` in `.blackfortress.json` with the `path`, a `reason`, an `expires` date and preferably an `owner`. With `"ruleId": "BF-SCA-NOT-READ"` it accepts only that; without a `ruleId` it also accepts every finding on that path. An `exclude` alone is not enough, and an expired entry holds the scan again. Packages without an answer from the advisory service cannot be accepted this way.
+
+A requirements file is read line by line the way pip does it: `-r` in every form pip accepts is followed, `-c` is not, and an option line pip would refuse is a gap. A text file that only its directory (`requirements/`) makes look like a requirements file, and that has no pin, range or option in it, is ignored unless a requirements file includes it.
+
+`bf verify` does not accept a new ignore of this kind (see [HARNESS.md](HARNESS.md)).
+
+Not detected: a yarn 1 or go.sum file cut off exactly between two entries when nothing that is left refers to the missing part, a package missing from a poetry.lock, composer.lock or Pipfile.lock, an npm download URL on a host other than the public registries that does not name the release, a difference between the two halves of a version 2 package-lock.json (npm 7 and later read the half that is read here), Gradle dependencies in files with other names, gems whose names Ruby computes, manifests left out by a sparse checkout, uninitialized submodules, dependencies declared only in `setup.py`, `setup.cfg` or a gemspec, and a lockfile that is complete but out of date against its manifest. Offline scans use cached advisories of any age.
+
+## Known malicious packages
+
+An advisory whose id or alias starts with `MAL-` is `critical` whatever the record says, and also when the record cannot be fetched or only osv-scanner reports it. The fix is of type `remove` and has no target version: remove the package, treat the machines that installed it as exposed, and rotate the credentials the install could reach. Other advisories on the same installed version lose their upgrade target too. `isMaliciousAdvisory()` in `sca/malicious.ts` is the one place that decides this.
 
 ## Verdicts and exit codes
 

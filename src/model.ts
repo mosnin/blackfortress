@@ -143,6 +143,12 @@ export interface ScannerCoverage {
   /** ran: completed; skipped: not applicable or disabled; failed: errored; partial: ran with gaps. */
   status: "ran" | "skipped" | "failed" | "partial";
   detail?: string;
+  /**
+   * With "partial" only: the files that were not checked, when they are the
+   * only gap. Everything else this scanner covers was then examined in full.
+   * Absent when there are other gaps. Additive, optional.
+   */
+  notRead?: UnreadFile[];
   filesExamined?: number;
   durationMs?: number;
 }
@@ -216,10 +222,27 @@ export interface SourceFile {
   /**
    * True for a git-tracked file inside a directory that is normally skipped
    * (build, dist, vendor, target, node_modules, .blackfortress). Committed
-   * there, it can still leak a secret, so the secrets scanner reads it; the
-   * other built-in scanners do not. Additive, optional.
+   * there, it can still leak a secret, so the secrets scanner reads it, and
+   * the sca scanner reads the lockfiles among them; the other built-in
+   * scanners do not. Additive, optional.
    */
   inSkipDir?: boolean;
+}
+
+/** A file that should have been read, and why it was not. */
+export interface UnreadFile {
+  /** Relative to the scan root, POSIX separators. */
+  path: string;
+  reason: string;
+  /** Of its text, when it could be read at all, so that a later scan can tell whether it changed. */
+  sha256?: string;
+}
+
+/** A file that is not scanned, but whose text says whether something went unchecked because of that. */
+export interface WithheldFile {
+  file: SourceFile;
+  /** Why it is not scanned. */
+  reason: string;
 }
 
 export interface ScanContext {
@@ -227,6 +250,12 @@ export interface ScanContext {
   files: SourceFile[];
   policy: import("./policy.js").Policy;
   options: ScanOptions;
+  /** Lockfiles discovery found but did not hand out. The sca scanner names them and reports partial coverage. */
+  unreadLockfiles?: UnreadFile[];
+  /** Manifests discovery found but keeps from every other scanner. The sca scanner looks at what they declare. */
+  withheldManifests?: WithheldFile[];
+  /** Clock for expiry dates; defaults to the real one. */
+  now?: () => Date;
   log(message: string): void;
 }
 

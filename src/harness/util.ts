@@ -43,6 +43,20 @@ export function kindFullyCovered(kind: string, coverage: readonly ScannerCoverag
   return coverage.some((c) => c.scanner === id && c.status === "ran");
 }
 
+/**
+ * True when `path` was examined in full in the later scan even though its
+ * scanner reports partial coverage: the only gaps are files that the earlier
+ * scan could not check either, with the same content, and `path` is not one of
+ * them. So nothing can have moved out of sight between the two.
+ */
+export function gapsElsewhere(kind: string, path: string, before: readonly ScannerCoverage[], after: readonly ScannerCoverage[]): boolean {
+  const id = scannerForKind(kind);
+  const gaps = after.find((c) => c.scanner === id && c.status === "partial")?.notRead;
+  const known = new Map((before.find((c) => c.scanner === id && c.status === "partial")?.notRead ?? []).map((g) => [g.path, g]));
+  if (!gaps || gaps.length === 0) return false;
+  return gaps.every((g) => g.path !== path && g.sha256 !== undefined && g.sha256 === known.get(g.path)?.sha256 && g.reason === known.get(g.path)?.reason);
+}
+
 export function findingPath(f: Finding): string | undefined {
   return f.location?.path ?? f.package?.manifest;
 }

@@ -11,8 +11,10 @@ import { existsSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { compareScans, computeResultSha256 } from "../baseline.js";
 import { discoverFiles } from "../discover.js";
-import { affectedVersions, SCHEMA_VERSION, SEVERITY_ORDER, severityAtLeast, type Finding, type ScanResult, type Severity } from "../model.js";
-import { globToRegExp, loadPolicy, POLICY_FILE } from "../policy.js";
+import { affectedVersions, SCHEMA_VERSION, SEVERITY_ORDER, severityAtLeast, type Finding, type ScanResult, type Severity, type WithheldFile } from "../model.js";
+import { acceptsNotRead, globToRegExp, loadPolicy, POLICY_FILE, type IgnoreRule } from "../policy.js";
+import { isMaliciousAdvisory } from "../sca/malicious.js";
+import { findUnlockedManifests, pinnedByRequirements, sameFamily } from "../sca/manifests.js";
 import { runScan } from "../scan.js";
 import { VERSION } from "../version.js";
 import { isInside } from "../safefs.js";
@@ -20,7 +22,7 @@ import { HarnessInputError } from "./errors.js";
 import { DEFAULT_COMMAND_TIMEOUT_MS, runPolicyCommand } from "./commands.js";
 import { writeEvidence } from "./evidence.js";
 import type { CommandRecord, TargetRecord, VerifyOptions, VerifyResult } from "./types.js";
-import { coverageRank, displayPath, errorMessage, findingPath, git, gitHead, kindFullyCovered, readJson, resolveInside } from "./util.js";
+import { coverageRank, displayPath, errorMessage, findingPath, gapsElsewhere, git, gitHead, kindFullyCovered, readJson, resolveInside } from "./util.js";
 
 const SEVERITIES: readonly Severity[] = ["critical", "high", "medium", "low", "info"];
 
@@ -113,9 +115,9 @@ function stringList(v: unknown): string[] {
   return Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : [];
 }
 
-/** Scanner disables and excludes added in the working-tree policy compared with the policy text at the base ref. */
-export function weakenedCoverage(refRaw: string | null, current: { scanners: { disable: string[] }; exclude: string[] }): string[] {
-  let ref: { scanners?: { disable?: unknown }; exclude?: unknown } = {};
+/** Scanner disables, excludes and accepted unread files added in the working-tree policy compared with the policy text at the base ref. */
+export function weakenedCoverage(refRaw: string | null, current: { scanners: { disable: string[] }; exclude: string[]; ignores?: IgnoreRule[] }): string[] {
+  let ref: { scanners?: { disable?: unknown }; exclude?: unknown; ignores?: unknown } = {};
   if (refRaw) {
     try {
       ref = (JSON.parse(refRaw) as typeof ref) ?? {};
@@ -128,6 +130,10 @@ export function weakenedCoverage(refRaw: string | null, current: { scanners: { d
   const refExclude = new Set(stringList(ref.exclude));
   const newDisable = current.scanners.disable.filter((d) => !refDisable.has(d));
   const newExclude = current.exclude.filter((g) => !refExclude.has(g));
+  // An ignore that was renewed accepts what the base no longer did.
+  const refIgnores = (Array.isArray(ref.ignores) ? ref.ignores : []).filter((r): r is IgnoreRule => r !== null && typeof r === "object" && acceptsNotRead(r as IgnoreRule));
+  const newIgnores = (current.ignores ?? []).filter((r) => acceptsNotRead(r) && !refIgnores.some((o) => o.path === r.path && (!o.ruleId || o.ruleId === r.ruleId) && String(o.expires) >= r.expires));
+  if (newIgnores.length > 0) out.push(`ignores that accept unread files added (${newIgnores.map((r) => r.path).join(", ")})`);
   if (newDisable.length > 0) out.push(`scanners disabled (${newDisable.join(", ")})`);
   if (newExclude.length > 0) out.push(`exclude globs added (${newExclude.join(", ")})`);
   return out;
@@ -136,7 +142,8 @@ export function weakenedCoverage(refRaw: string | null, current: { scanners: { d
 /** Start of the note for a new finding that is less severe than failOn. */
 export const BELOW_THRESHOLD = "new finding below the threshold: ";
 
-function describe(f: Finding): string {
+/** One finding in one line, as reasons and notes name it. */
+export function describeFinding(f: Finding): string {
   const p = findingPath(f);
   const line = f.location?.startLine;
   const pkg = f.package ? ` in ${f.package.name} ${affectedVersions(f.package).map((v) => v.version).join(", ")}` : "";
@@ -198,7 +205,22 @@ export async function verifyFix(opts: VerifyOptions): Promise<VerifyResult> {
     return discovered.has(p);
   };
 
+  // Manifests that no lockfile this tool read pins, whatever the policy accepts.
+  let unpinned: { path: string; reason: string }[] | null = null;
+  /** A manifest that still declares dependencies where a lockfile is gone. Nothing says what it installs now. */
+  const stillDeclares = (lockfile: string): { path: string; reason: string } | undefined => {
+    if (unpinned === null) {
+      const withheld: WithheldFile[] = [];
+      const files = discoverFiles(root, policy, { withheld });
+      const found = findUnlockedManifests({ files, withheld, unread: new Set(), pinned: pinnedByRequirements(after.packages) });
+      unpinned = [...found.gaps, ...found.aside];
+    }
+    const dir = lockfile.slice(0, lockfile.lastIndexOf("/") + 1);
+    return unpinned.find((m) => m.path.startsWith(dir) && sameFamily(lockfile, m.path));
+  };
+
   const targets: TargetRecord[] = [];
+  let unchangedGaps = false;
   for (const fp of targetFps) {
     const before = baselineByFp.get(fp);
     if (!before) {
@@ -212,19 +234,33 @@ export async function verifyFix(opts: VerifyOptions): Promise<VerifyResult> {
     const now2 = afterByFp.get(fp);
     if (now2 && !now2.suppressed) {
       rec.outcome = "present";
-      reject.push(`target still present: ${describe(now2)}`);
+      reject.push(`target still present: ${describeFinding(now2)}`);
     } else if (now2 && now2.suppressed) {
       rec.outcome = "suppressed";
-      reject.push(`suppressed instead of fixed: ${describe(before)} is now suppressed by ${now2.suppressed.by === "inline" ? "an inline bf-ignore comment" : "a policy ignore in " + POLICY_FILE}`);
+      reject.push(`suppressed instead of fixed: ${describeFinding(before)} is now suppressed by ${now2.suppressed.by === "inline" ? "an inline bf-ignore comment" : "a policy ignore in " + POLICY_FILE}`);
     } else if (before.kind !== "policy" && p !== undefined && existsSync(join(root, p)) && !isDiscovered(p)) {
       rec.outcome = "hidden";
       reject.push(`hidden instead of fixed: ${p} still exists but is no longer scanned (policy exclude, .gitignore, size or binary limit)`);
+    } else if (!kindFullyCovered(before.kind, after.coverage) && p !== undefined && existsSync(join(root, p)) && gapsElsewhere(before.kind, p, baseline.coverage, after.coverage)) {
+      unchangedGaps = true;
     } else if (!kindFullyCovered(before.kind, after.coverage)) {
       rec.outcome = "unconfirmed";
       const cov = after.coverage.filter((c) => c.status !== "ran").map((c) => `${c.scanner} ${c.status}`).join(", ");
-      hold.push(`unconfirmed: ${describe(before)} is gone, but the scanner that finds it did not run fully (${cov || "missing"})`);
+      hold.push(`unconfirmed: ${describeFinding(before)} is gone, but the scanner that finds it did not run fully (${cov || "missing"})`);
+    } else if (before.kind === "dependency" && p !== undefined && !existsSync(join(root, p))) {
+      const manifest = stillDeclares(p);
+      if (manifest) {
+        rec.outcome = "unconfirmed";
+        hold.push(`unconfirmed: ${describeFinding(before)} is gone together with the lockfile, but ${manifest.path} ${manifest.reason}`);
+      }
     }
+    if (rec.outcome === "fixed" && isMaliciousAdvisory(before)) notes.push(`${before.package?.name ?? before.ruleId} was a known malicious package. It is gone from the lockfile, but machines and CI jobs that installed it are still exposed: rebuild them and rotate the credentials the install could reach.`);
     targets.push(rec);
+  }
+
+  if (unchangedGaps) {
+    const files = after.coverage.flatMap((c) => c.notRead ?? []);
+    notes.push(`${files.length} ${files.length === 1 ? "file was" : "files were"} not checked, neither in the baseline nor now, and did not change: ${files.slice(0, 5).map((g) => `${g.path} (${g.reason})`).join(", ")}${files.length > 5 ? ` and ${files.length - 5} more` : ""}`);
   }
 
   // 4. No new active finding at or above failOn.
@@ -234,12 +270,12 @@ export async function verifyFix(opts: VerifyOptions): Promise<VerifyResult> {
     if (newFindings.some((n) => n.fingerprint === f.fingerprint)) continue;
     const p = findingPath(f);
     newFindings.push({ fingerprint: f.fingerprint, ruleId: f.ruleId, severity: f.severity, ...(p !== undefined ? { path: p } : {}) });
-    reject.push(`new finding: ${describe(f)}`);
+    reject.push(`new finding: ${describeFinding(f)}`);
   }
 
   // What stays under the threshold does not decide anything, but the reader must know the fix brought it.
   const minor = new Map<string, string>();
-  for (const f of after.findings) if (!f.suppressed && !severityAtLeast(f.severity, failOn) && !baselineByFp.has(f.fingerprint)) minor.set(f.fingerprint, `${BELOW_THRESHOLD}${describe(f)}`);
+  for (const f of after.findings) if (!f.suppressed && !severityAtLeast(f.severity, failOn) && !baselineByFp.has(f.fingerprint)) minor.set(f.fingerprint, `${BELOW_THRESHOLD}${describeFinding(f)}`);
   notes.push(...[...minor.values()].slice(0, 20));
   if (minor.size > 20) notes.push(`${BELOW_THRESHOLD}${minor.size - 20} more`);
 
@@ -249,7 +285,7 @@ export async function verifyFix(opts: VerifyOptions): Promise<VerifyResult> {
     const f = afterByFp.get(c.fingerprint)!;
     if (c.introduced.length === 0 || f.suppressed) continue;
     const pkg = f.package!;
-    if (c.introduced.length > c.resolved.length && severityAtLeast(f.severity, failOn)) reject.push(`new vulnerable version: ${describe(f)} now also covers ${pkg.name} ${c.introduced.join(", ")}`);
+    if (c.introduced.length > c.resolved.length && severityAtLeast(f.severity, failOn)) reject.push(`new vulnerable version: ${describeFinding(f)} now also covers ${pkg.name} ${c.introduced.join(", ")}`);
     else notes.push(`${f.ruleId} still applies to ${pkg.name}, now installed at ${c.introduced.join(", ")}${c.resolved.length > 0 ? ` instead of ${c.resolved.join(", ")}` : ""}`);
   }
 

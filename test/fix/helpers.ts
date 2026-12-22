@@ -61,7 +61,7 @@ interface Published {
 }
 
 /** Everything the registry has. "late" versions appear only once a project was locked. */
-const PACKAGES: Record<string, (Published & { late?: boolean })[]> = {
+const PACKAGES: Record<string, (Published & { late?: boolean; newest?: boolean })[]> = {
   "vuln-a": [
     { version: "1.0.0", deps: {} },
     { version: "1.0.1", deps: {}, late: true },
@@ -92,6 +92,12 @@ const PACKAGES: Record<string, (Published & { late?: boolean })[]> = {
   ],
   // Asks for the vulnerable package only as a peer, which pnpm installs by itself.
   "peer-only": [{ version: "1.0.0", deps: {}, peers: { "vuln-a": "^1.0.0 || ^2.0.0" } }],
+  // Gets another release between two runs, and then an advisory for the one in between.
+  "vuln-daily": [
+    { version: "1.0.0", deps: {} },
+    { version: "1.0.1", deps: {}, late: true },
+    { version: "1.0.2", deps: {}, newest: true },
+  ],
   bystander: [
     { version: "1.0.0", deps: {} },
     { version: "1.1.0", deps: {}, late: true },
@@ -144,6 +150,41 @@ const PACKAGES: Record<string, (Published & { late?: boolean })[]> = {
     { version: "1.0.1", deps: { "medium-one": "1.0.0" }, late: true },
   ],
   "medium-one": [{ version: "1.0.0", deps: {} }],
+  // The fixed version no longer needs the package that has only a breaking fix.
+  "vuln-parent": [
+    { version: "1.0.0", deps: { "vuln-major": "1.0.0" } },
+    { version: "1.0.1", deps: {}, late: true },
+  ],
+  // The same, but only the newest release on the line got rid of it.
+  "vuln-line": [
+    { version: "1.0.0", deps: { "vuln-major": "1.0.0" } },
+    { version: "1.0.1", deps: { "vuln-major": "1.0.0" }, late: true },
+    { version: "1.1.0", deps: {}, late: true },
+  ],
+  // One advisory over two lines, fixed on the second one only.
+  "vuln-twice": [
+    { version: "1.0.0", deps: {} },
+    { version: "2.0.0", deps: {} },
+    { version: "2.0.1", deps: {}, late: true },
+  ],
+  "vuln-holder": [
+    { version: "1.0.0", deps: { "vuln-twice": "1.0.0" } },
+    { version: "1.0.1", deps: {}, late: true },
+  ],
+  // Harmless and empty; only the advisory stand-in calls it malware.
+  "mal-synthetic": [
+    { version: "1.0.0", deps: {} },
+    { version: "1.0.1", deps: {}, late: true },
+  ],
+  "vuln-carrier": [
+    { version: "1.0.0", deps: { "mal-synthetic": "1.0.0" } },
+    { version: "1.0.1", deps: {}, late: true },
+  ],
+  // The fixed release no longer needs the vulnerable copy of vuln-wide.
+  "drop-wide": [
+    { version: "1.0.0", deps: { "vuln-wide": "1.0.0" } },
+    { version: "1.0.1", deps: {}, late: true },
+  ],
   "parent-two": [{ version: "1.0.0", deps: { "vuln-a": "2.0.0" } }],
 };
 
@@ -157,6 +198,7 @@ function manifestOf(name: string, p: Published): Record<string, unknown> {
 export interface Registry {
   url: string;
   late: boolean;
+  newest: boolean;
   close(): Promise<void>;
 }
 
@@ -178,7 +220,7 @@ async function startRegistry(): Promise<Registry> {
     const path = decodeURIComponent((req.url ?? "/").split("?")[0]!).slice(1);
     const t = /^([a-z-]+)\/-\/\1-(.+)\.tgz$/.exec(path);
     const name = t ? t[1]! : path;
-    const all = PACKAGES[name]?.filter((p) => reg.late || !p.late);
+    const all = PACKAGES[name]?.filter((p) => (reg.late || !p.late) && (reg.newest || !p.newest));
     if (!all) {
       res.writeHead(404, { "content-type": "application/json" }).end("{}");
       return;
@@ -197,7 +239,7 @@ async function startRegistry(): Promise<Registry> {
     );
     res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ name, "dist-tags": { latest: all[all.length - 1]!.version }, versions, modified: "2026-01-01T00:00:00.000Z" }));
   });
-  const reg: Registry = { url: "", late: false, close: stop(server) };
+  const reg: Registry = { url: "", late: false, newest: false, close: stop(server) };
   port = await listen(server);
   reg.url = `http://127.0.0.1:${port}/`;
   return reg;
@@ -217,6 +259,8 @@ function advisory(id: string, name: string, events: Record<string, string>[][], 
 /** Advisory text that tries to break out of the pull request body. */
 const HOSTILE = "Bad `thing` in vuln-a @everyone </details><img src=x> [click](https://evil.example)";
 
+/** Known to the advisory stand-in only once `recalled` is set. */
+const RECALL = "GHSA-aaaa-0000-0061";
 const ADVISORIES: { id: string; name: string; range: string; doc: Record<string, unknown> }[] = [
   { id: "GHSA-aaaa-0000-0001", name: "vuln-a", range: "<1.0.1 || >=2.0.0 <2.0.1", doc: advisory("GHSA-aaaa-0000-0001", "vuln-a", [[{ introduced: "0" }, { fixed: "1.0.1" }], [{ introduced: "2.0.0" }, { fixed: "2.0.1" }]], HOSTILE) },
   { id: "GHSA-aaaa-0000-0002", name: "vuln-major", range: "<2.0.0", doc: advisory("GHSA-aaaa-0000-0002", "vuln-major", [[{ introduced: "0" }, { fixed: "2.0.0" }]]) },
@@ -229,6 +273,14 @@ const ADVISORIES: { id: string; name: string; range: string; doc: Record<string,
     const id = `GHSA-aaaa-0000-002${i}`;
     return { id, name, range: "<1.0.1", doc: advisory(id, name, [[{ introduced: "0" }, { fixed: "1.0.1" }]]) };
   }),
+  ...["vuln-parent", "vuln-line", "vuln-holder", "vuln-carrier", "drop-wide"].map((name, i) => {
+    const id = `GHSA-aaaa-0000-004${i}`;
+    return { id, name, range: "<1.0.1", doc: advisory(id, name, [[{ introduced: "0" }, { fixed: "1.0.1" }]]) };
+  }),
+  { id: "GHSA-aaaa-0000-0050", name: "vuln-twice", range: "<2.0.1", doc: advisory("GHSA-aaaa-0000-0050", "vuln-twice", [[{ introduced: "0" }, { fixed: "2.0.1" }]]) },
+  { id: "MAL-2026-0001", name: "mal-synthetic", range: "1.0.0", doc: advisory("MAL-2026-0001", "mal-synthetic", [[{ introduced: "0" }, { fixed: "1.0.1" }]]) },
+  { id: "GHSA-aaaa-0000-0060", name: "vuln-daily", range: "<1.0.1", doc: advisory("GHSA-aaaa-0000-0060", "vuln-daily", [[{ introduced: "0" }, { fixed: "1.0.1" }]]) },
+  { id: RECALL, name: "vuln-daily", range: ">=1.0.1 <1.0.2", doc: advisory(RECALL, "vuln-daily", [[{ introduced: "1.0.1" }, { fixed: "1.0.2" }]]) },
   { id: "GHSA-aaaa-0000-0030", name: "vuln-pre", range: "1.0.0-beta.1", doc: advisory("GHSA-aaaa-0000-0030", "vuln-pre", [[{ introduced: "0" }, { fixed: "1.0.0" }]]) },
   { id: "GHSA-aaaa-0000-0031", name: "medium-one", range: ">=0.0.0", doc: { ...advisory("GHSA-aaaa-0000-0031", "medium-one", [[{ introduced: "0" }]]), severity: [], database_specific: { severity: "MODERATE" } } },
 ];
@@ -238,6 +290,14 @@ export interface GithubStub {
   requests: { method: string; path: string; auth: string | undefined; body: Record<string, unknown> | null }[];
   pulls: Record<string, unknown>[];
   aheadBy: number;
+  /** Who the token belongs to. */
+  login: string;
+  /** The bare repository behind it; heads and compares come from there. */
+  repo: string | null;
+  /** The name the repository has now; it answers to acme/widgets as well. */
+  fullName: string;
+  /** Called with every request before it is answered. A number is sent back as the status instead. */
+  intercept: ((method: string, path: string) => number | void) | null;
   close(): Promise<void>;
 }
 
@@ -246,21 +306,47 @@ export async function startGithub(): Promise<GithubStub> {
     let text = "";
     req.on("data", (c: Buffer) => (text += c.toString()));
     req.on("end", () => {
-      const path = req.url ?? "";
+      const path = (req.url ?? "").replace(`/repos/${gh.fullName}`, "/repos/acme/widgets");
       const body = text ? (JSON.parse(text) as Record<string, unknown>) : null;
       gh.requests.push({ method: req.method ?? "", path, auth: req.headers.authorization, body });
       const send = (code: number, v: unknown): void => void res.writeHead(code, { "content-type": "application/json" }).end(JSON.stringify(v));
-      if (req.method === "GET" && path === "/repos/acme/widgets") send(200, { default_branch: "main" });
+      const status = gh.intercept?.(req.method ?? "", path);
+      if (typeof status === "number") return send(status, { message: "no" });
+      const url = new URL(path, "http://stub");
+      const one = /^\/repos\/acme\/widgets\/pulls\/(\d+)$/.exec(url.pathname);
+      const pull = one ? gh.pulls.find((p) => p["number"] === Number(one[1])) : undefined;
+      for (const p of gh.pulls) {
+        const head = p["head"] as Record<string, unknown>;
+        if (gh.repo !== null && p["state"] === "open") head["sha"] = git(gh.repo, "rev-parse", String(head["ref"]));
+      }
+      const compare = /\/compare\/([0-9a-f]{40})\.\.\.([0-9a-f]{40})$/.exec(url.pathname);
+      if (req.method === "GET" && path === "/user") send(200, { login: gh.login });
+      else if (req.method === "GET" && compare && gh.repo !== null) send(200, { behind_by: Number(git(gh.repo, "rev-list", "--count", `${compare[2]}..${compare[1]}`)) });
+      else if (req.method === "GET" && pull) send(200, pull);
+      else if (req.method === "PATCH" && pull) {
+        Object.assign(pull, body, body?.["state"] === "closed" ? { closed_at: tick() } : {});
+        send(200, pull);
+      } else if (req.method === "POST" && /^\/repos\/acme\/widgets\/issues\/\d+\/comments$/.test(path)) send(201, {});
+      else if (req.method === "GET" && path === "/repos/acme/widgets") send(200, { default_branch: "main", full_name: gh.fullName });
       else if (req.method === "GET" && path.startsWith("/repos/acme/widgets/compare/")) send(200, { ahead_by: gh.aheadBy });
-      else if (req.method === "GET" && path.startsWith("/repos/acme/widgets/pulls?")) send(200, gh.pulls);
+      else if (req.method === "GET" && path.startsWith("/repos/acme/widgets/pulls?")) {
+        const head = url.searchParams.get("head");
+        const size = Number(url.searchParams.get("per_page"));
+        const page = Number(url.searchParams.get("page"));
+        const list = gh.pulls.filter((p) => head === null || head === `acme:${(p["head"] as Record<string, unknown>)["ref"]}`).reverse();
+        send(200, list.slice((page - 1) * size, page * size));
+      }
       else if (req.method === "POST" && path === "/repos/acme/widgets/pulls") {
-        const pr = { number: gh.pulls.length + 1, state: "open", draft: body?.["draft"], html_url: `https://github.example/acme/widgets/pull/${gh.pulls.length + 1}`, head: { ref: body?.["head"] } };
+        const pr = { number: gh.pulls.length + 1, state: "open", draft: body?.["draft"], html_url: `https://github.example/acme/widgets/pull/${gh.pulls.length + 1}`, user: { login: gh.login }, body: body?.["body"], base: { ref: body?.["base"] }, head: { ref: body?.["head"], sha: gh.repo === null ? "0".repeat(40) : git(gh.repo, "rev-parse", String(body?.["head"])), repo: { full_name: gh.fullName } }, created_at: tick(), closed_at: null, merged_at: null };
         gh.pulls.push(pr);
         send(201, pr);
       } else send(404, { message: "Not Found" });
     });
   });
-  const gh: GithubStub = { url: "", requests: [], pulls: [], aheadBy: 0, close: stop(server) };
+  let clock = Date.parse("2026-01-01T00:00:00Z");
+  /** Every event a minute after the one before. */
+  const tick = (): string => new Date((clock += 60_000)).toISOString().replace(".000Z", "Z");
+  const gh: GithubStub = { url: "", requests: [], pulls: [], aheadBy: 0, login: "fixer", repo: null, fullName: "acme/widgets", intercept: null, close: stop(server) };
   gh.url = `http://127.0.0.1:${await listen(server)}`;
   return gh;
 }
@@ -271,6 +357,7 @@ export const pnpmMajor = HAS_PNPM.status === 0 ? Number(HAS_PNPM.stdout.split(".
 export interface World {
   registry: Registry;
   osv: Stub;
+  recalled: boolean;
   env: Record<string, string | undefined>;
   close(): Promise<void>;
 }
@@ -278,19 +365,21 @@ export interface World {
 export async function startWorld(): Promise<World> {
   const registry = await startRegistry();
   const osv = await startStub({
-    query: (q) => ({ vulns: ADVISORIES.filter((a) => a.name === q.package.name && satisfies(q.version, a.range) === true).map((a) => ({ id: a.id })) }),
+    query: (q) => ({ vulns: ADVISORIES.filter((a) => (world.recalled || a.id !== RECALL) && a.name === q.package.name && satisfies(q.version, a.range) === true).map((a) => ({ id: a.id })) }),
     vulns: Object.fromEntries(ADVISORIES.map((a) => [a.id, a.doc])),
   });
   const home = temp();
   const none = Object.fromEntries(["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy", "GITHUB_TOKEN", "GH_TOKEN", "BF_FIX_ENV_PASS", "BF_GITHUB_API_URL", "XDG_CACHE_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME"].map((k) => [k, undefined]));
-  return {
+  const world: World = {
     registry,
     osv,
+    recalled: false,
     env: { ...none, HOME: home, BF_OSV_URL: osv.url, BF_CACHE_DIR: join(home, "bf-cache"), GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" },
     close: async () => {
       await Promise.all([registry.close(), osv.close()]);
     },
   };
+  return world;
 }
 
 export function git(dir: string, ...args: string[]): string {

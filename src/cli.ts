@@ -189,7 +189,11 @@ export function exitCodeFor(verdict: ScanResult["verdict"], allowPartial: boolea
 export function summaryLine(r: ScanResult): string {
   const s = r.summary;
   const sev = SEVERITIES.filter((k) => s.bySeverity[k] > 0).map((k) => `${s.bySeverity[k]} ${k}`);
-  const gaps = r.coverage.filter((c) => c.status === "partial" || c.status === "failed").map((c) => `${c.scanner} ${c.status}`);
+  const gaps = r.coverage.filter((c) => c.status === "partial" || c.status === "failed").map((c) => {
+    const files = c.notRead ?? [];
+    const names = files.slice(0, 3).map((g) => g.path).join(", ") + (files.length > 3 ? ` and ${files.length - 3} more` : "");
+    return `${c.scanner} ${c.status}${files.length > 0 ? ` (not checked: ${names})` : ""}`;
+  });
   let line = `verdict ${r.verdict} (fail on ${r.failOn}): ${s.active} active finding${s.active === 1 ? "" : "s"}`;
   if (sev.length) line += ` (${sev.join(", ")})`;
   if (s.suppressed) line += `, ${s.suppressed} suppressed`;
@@ -452,6 +456,7 @@ async function cmdFix(argv: string[], io: CliIo): Promise<number> {
     package: { type: "string", multiple: true },
     severity: { type: "string" },
     max: { type: "string" },
+    group: { type: "string" },
     "allow-major": { type: "boolean" },
     base: { type: "string" },
     "dry-run": { type: "boolean" },
@@ -466,7 +471,7 @@ async function cmdFix(argv: string[], io: CliIo): Promise<number> {
     quiet: { type: "boolean", short: "q" },
   });
   maxPositionals(p, 1, "fix");
-  const { runFix, newVersions, FixAbortedError } = await import("./fix/index.js");
+  const { runFix, newVersions, largeJumps, FixAbortedError } = await import("./fix/index.js");
   const controller = new AbortController();
   const opts: Parameters<typeof runFix>[0] = { root: realRoot(resolve(io.cwd, p.positionals[0] ?? ".")), env: io.env, signal: controller.signal };
   const debug = io.env["BF_DEBUG"] === "1";
@@ -481,6 +486,11 @@ async function cmdFix(argv: string[], io: CliIo): Promise<number> {
   if (max !== undefined) {
     if (!/^[1-9]\d{0,3}$/.test(max)) throw new UsageError("--max must be a positive number");
     opts.max = Number(max);
+  }
+  const group = flagStr(p, "group");
+  if (group !== undefined) {
+    if (group !== "lockfile") throw new UsageError("--group must be lockfile");
+    opts.group = group;
   }
   const base = flagStr(p, "base");
   if (base !== undefined) opts.base = base;
@@ -505,14 +515,30 @@ async function cmdFix(argv: string[], io: CliIo): Promise<number> {
     printJson(io, report);
     if (!flagBool(p, "quiet")) {
       const say = (line: string): unknown => io.stderr.write(`bf: ${safeText(line)}\n`);
+      const sayPullRequest = (g: (typeof report.groups)[number]): void => {
+        if (g.pullRequest?.url) say(`  pull request${g.pullRequest.reused ? " (already there)" : ""}: ${g.pullRequest.url}`);
+        if (g.pullRequest?.error && !g.reasons.includes(g.pullRequest.error)) say(`  pull request: ${g.pullRequest.error}`);
+      };
       for (const n of report.notes) say(n);
       for (const g of report.groups) {
+        if (g.members) {
+          const done = g.members.filter((m) => m.status === g.status).length;
+          say(`${g.status}: ${g.package}, ${done} of ${g.members.length} updates${g.branch && !report.dryRun ? ` on ${g.branch}` : ""}${g.status === "fixed" ? (g.testsRun ? "; tests passed" : "; TESTS NOT RUN") : ""}`);
+          for (const r of g.reasons) say(`  ${r}`);
+          for (const m of g.members) {
+            const to = m.status === "fixed" ? `${[...new Set(m.moves.map((v) => v.from))].join(", ")} to ${newVersions(m) || "removed"}` : [...new Set(m.moves.map((v) => `${v.from}${v.target ? " to " + v.target : ""}`))].join(", ");
+            const jumps = m.status === "fixed" ? largeJumps(m) : [];
+            say(`  ${m.status}: ${m.package} ${to}${jumps.length > 0 ? " (large version jump)" : ""}`);
+            for (const r of m.reasons) say(`    ${r}`);
+          }
+          sayPullRequest(g);
+          continue;
+        }
         const planned = [...new Set(g.moves.map((m) => `${m.from}${m.target ? " to " + m.target : ""}`))].join(", ");
         const moves = g.status === "fixed" ? `${[...new Set(g.moves.map((m) => m.from))].join(", ")} to ${newVersions(g) || "removed"}` : planned;
         say(`${g.status}: ${g.package} ${moves}${g.branch && !report.dryRun ? ` on ${g.branch}` : ""}${g.status === "fixed" ? (g.testsRun ? "; tests passed" : "; tests not run") : ""}`);
         for (const r of g.reasons) say(`  ${r}`);
-        if (g.pullRequest?.url) say(`  pull request${g.pullRequest.reused ? " (already open)" : ""}: ${g.pullRequest.url}`);
-        if (g.pullRequest?.error) say(`  pull request: ${g.pullRequest.error}`);
+        sayPullRequest(g);
       }
       if (report.notAttempted.length > 0) say(`not attempted because of --max: ${report.notAttempted.join(", ")}`);
       if (report.reportPath) say(`report ${report.reportPath} sha256 ${report.sha256}`);
@@ -644,6 +670,7 @@ Commands:
   fix [path]        Fix vulnerable npm and pnpm dependencies, one local branch per package, each
                     verified by a re-scan. Starts from a commit; the checkout is not touched.
       --package NAME, --fingerprint FP (repeatable), --severity SEV (default: failOn), --max N
+      --group lockfile    one branch per lockfile with every update that holds up
       --dry-run           print the plan and create nothing
       --allow-major       allow upgrades across a breaking release line
       --base REF          commit to start from (default HEAD)

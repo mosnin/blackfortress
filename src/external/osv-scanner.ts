@@ -9,6 +9,7 @@
 
 import type { Ecosystem, Finding, FixSuggestion, PackageRef, Scanner, ScannerOutput, Severity } from "../model.js";
 import { fingerprint } from "../fingerprint.js";
+import { applyMaliciousRemedy, isMaliciousAdvisory } from "../sca/malicious.js";
 import { parseVersion, probeTool, runTool, stderrTail } from "./exec.js";
 import { arr, compareVersions, isRecord, normalizeCwes, num, relPath, severityFromScore, severityFromWord, str, toEcosystem } from "./util.js";
 
@@ -25,6 +26,11 @@ interface Group {
   ids: string[];
   aliases: string[];
   maxSeverity?: number;
+}
+
+/** Aliases a record names. */
+function refsOf(vuln: Record<string, unknown>): string[] {
+  return arr(vuln.aliases).filter((x): x is string => typeof x === "string");
 }
 
 function primaryId(ids: string[]): string {
@@ -140,9 +146,9 @@ export function parseOsvScannerJson(text: string, root: string): OsvParseResult 
       for (const { g, id, vuln, fixed } of perGroup) {
         const dbs = isRecord(vuln.database_specific) ? vuln.database_specific : {};
         const score = g.maxSeverity;
-        const severity: Severity = score !== undefined ? severityFromScore(score) : (severityFromWord(str(dbs.severity)) ?? "medium");
+        const severity: Severity = isMaliciousAdvisory([...g.ids, ...g.aliases, ...refsOf(vuln)]) ? "critical" : score !== undefined ? severityFromScore(score) : (severityFromWord(str(dbs.severity)) ?? "medium");
         const cwe = normalizeCwes(dbs.cwe_ids);
-        const refs = new Set<string>([...g.ids, ...g.aliases, ...arr(vuln.aliases).filter((x): x is string => typeof x === "string")]);
+        const refs = new Set<string>([...g.ids, ...g.aliases, ...refsOf(vuln)]);
         refs.delete(id);
         const summary = str(vuln.summary)?.trim();
         const details = str(vuln.details)?.trim();
@@ -183,7 +189,7 @@ export function parseOsvScannerJson(text: string, root: string): OsvParseResult 
       }
     }
   }
-  return { ok: true, findings, errors };
+  return { ok: true, findings: applyMaliciousRemedy(findings), errors };
 }
 
 /** Builds the osv-scanner adapter for the binary at `bin`. */

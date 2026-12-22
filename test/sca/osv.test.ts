@@ -211,3 +211,19 @@ test("a symlinked osv cache subdirectory is neither read nor written", async () 
     rmSync(outside, { recursive: true, force: true });
   }
 });
+
+test("an unreadable answer for a package is no answer, not a clean one", async () => {
+  for (const result of [null, "x", { vulns: "x" }, { vulns: [{}] }, { vulns: [null] }]) {
+    const c = new OsvClient({ baseUrl: "http://osv.invalid", retries: 0, fetch: async () => ({ status: 200, headers: { get: () => null }, text: async () => JSON.stringify({ results: [result] }) }) });
+    assert.deepEqual(await c.queryPackages([{ ecosystem: "npm", name: "a", version: "1.0.0" }]), [null], JSON.stringify(result));
+  }
+});
+
+test("a withdrawal hides an advisory only once its date has passed", async () => {
+  const lookup = async (withdrawn: unknown): Promise<string | undefined> => {
+    const c = new OsvClient({ baseUrl: "http://osv.invalid", now: () => Date.parse("2026-06-01T00:00:00Z"), fetch: async () => ({ status: 200, headers: { get: () => null }, text: async () => JSON.stringify({ id: "GHSA-x", withdrawn }) }) });
+    return (await c.lookupVuln("GHSA-x")).reason;
+  };
+  assert.equal(await lookup("2026-05-31T00:00:00Z"), "withdrawn");
+  for (const no of ["2027-01-01T00:00:00Z", "someday", true]) assert.equal(await lookup(no), undefined, String(no));
+});

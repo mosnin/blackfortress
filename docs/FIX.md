@@ -1,6 +1,6 @@
 # `bf fix`: dependency remediation
 
-`bf fix [path]` updates vulnerable npm and pnpm dependencies and proves each update with a re-scan. It makes one local branch per package. It does not touch your checkout or index, and it sends nothing anywhere unless you pass `--open-pr`.
+`bf fix [path]` updates vulnerable npm and pnpm dependencies and proves each update with a re-scan. It makes one local branch per package, or with `--group lockfile` one per lockfile. It does not touch your checkout or index, and it sends nothing anywhere unless you pass `--open-pr`.
 
 ```
 bf fix --dry-run                 # what would change
@@ -8,6 +8,7 @@ bf fix                           # everything at or above the policy's failOn
 bf fix --package lodash          # one package, any severity
 bf fix --max 3 --run-commands    # the three worst, with your tests
 bf fix --package lodash --open-pr
+bf fix --group lockfile          # everything that holds up, on one branch per lockfile
 ```
 
 The report (JSON, schema `blackfortress.fix.v1`) goes to stdout, a summary to stderr.
@@ -26,9 +27,31 @@ The report (JSON, schema `blackfortress.fix.v1`) goes to stdout, a summary to st
    - `.blackfortress/fixes/<time>-<base>.json`, the sealed report
    - `.blackfortress/evidence/<n>.json`
 
-A branch that is already there, locally or on the remote, is never taken on trust. The fix is built and verified again, and the branch is used only when its files and commit message are the same. Otherwise, and when it comes from another base commit, the package is skipped and the branch left alone. Merge it or delete it, then run again.
+A branch that is already there, locally or on the remote, is never taken on trust. The fix is built and verified again, and the branch is used only when its files and commit message are the same.
 
-The branches all start from the same commit and most of them change the lockfile, so two of them usually conflict. Do not resolve a lockfile conflict by hand. Merge one, delete the other branches, and run `bf fix` again from the new commit. Start with declared dependencies that bring many others, such as build tools: their update can remove other vulnerable copies, and can make a package fixable that was skipped before.
+There is one exception, because package releases come out every day and the same fix built tomorrow can hold newer versions. When `bf fix` knows that it made exactly that commit, it checks the commit again in place of the new build and keeps the branch, unless the commit leaves a finding open that the new build clears. It knows this from a record of commit ids in the BlackFortress cache directory, or from the open pull request that the same account opened for the commit.
+
+Otherwise, and when it comes from another base commit, the package is skipped and the branch left alone. Merge it or delete it, then run again.
+
+Without `--group`, the branches all start from the same commit and most of them change the lockfile, so two of them usually conflict. Do not resolve a lockfile conflict by hand. Merge one, delete the other branches, and run `bf fix` again from the new commit. Start with declared dependencies that bring many others, such as build tools: their update can remove other vulnerable copies, and can make a package fixable that was skipped before.
+
+## One branch per lockfile
+
+`--group lockfile` puts every update that holds up into one commit on one branch, `blackfortress/fix-lock-<lockfile>-<hashes>`. The report has one group per lockfile, and in `members` one entry per package with its own status and reasons. Use it when more than a few packages need an update: it is faster, there is one thing to review, and the updates are checked together instead of conflicting with each other.
+
+- All updates are first tried together, because a package manager needs about as long for ten packages as for one. When that does not pass, the packages the failure names are taken out, or the list is cut in half, down to single packages. A package that fails alone is dropped and listed with the reason; nothing of it stays in the tree.
+- Packages whose affected copies bring in other affected packages go first. When a declared package brings in one that cannot be updated on its own (its fix needs a breaking release, say), the newest release of the declared package on the same release line gets one try, and is kept only when it clears something more. This can be a large step within the line; the summary and the pull request point such steps out.
+- What was left over is tried once more after the others are in.
+- Every step gets the checks of step 4 above, against the step before and against the base commit, and a dependency scan. The finished tree then gets one full `verifyFix` against the original pinned baseline.
+- `verify.commands` run once, at the end. When they fail, the whole group is `rejected` and there is no branch. `bf fix` does not search for the package at fault; run without `--group` for that.
+- A package that disappeared or moved because of another package's update is `fixed` with a note.
+- `--max` counts packages over all lockfiles. What it leaves out is in `notAttempted` of the group and under "Still open" in the pull request. The branch name depends on the lockfile, the base commit, the selected advisories and `--allow-major`.
+
+The group is `fixed` when its branch is verified, even if some members are not. The exit code is `0` only when every member is fixed.
+
+## Known malware
+
+A package with a `MAL-` advisory is never updated and never reported as `fixed`, not even when another update takes it out of the lockfile. The whole package is `skipped` with the reason code `malicious` and an instruction to remove it and rotate the credentials its install could reach. While such a package is in the lockfile, `--run-commands` installs nothing and runs nothing.
 
 ## Results
 
@@ -38,6 +61,17 @@ The branches all start from the same commit and most of them change the lockfile
 | `proposed-unverified` | The branch exists, but verification was incomplete (for example a scanner could not run fully). |
 | `skipped` | Not attempted, or not possible without a decision by a person. The reason is given. |
 | `rejected` | Attempted and thrown away. No branch. The reason is given. |
+
+Some reasons also come as a `reasonCode`:
+
+| `reasonCode` | Meaning |
+|---|---|
+| `stale-base` | A branch or pull request for this fix starts from another base commit, or it was merged and the checkout does not contain the merge. |
+| `branch-taken` | A branch with this name holds something else. |
+| `pr-modified` | The open pull request for this lockfile holds commits `bf fix` did not push. |
+| `pr-open` | The open pull request for this lockfile was made with other options and covers other packages. |
+| `declined` | A person closed the pull request for this fix without merging it. |
+| `malicious` | Known malware: a person has to remove it. |
 
 Exit codes: `0` everything selected is fixed, `1` something is not (including packages left out by `--max`, or an incomplete dependency scan), `2` invalid input or an error. `--dry-run` exits `0` when it can plan, whatever the plan contains.
 
@@ -79,8 +113,16 @@ By default nothing in the repository runs, so `fixed` says the advisories are go
 
 `--open-pr` pushes the branch and opens a **draft** pull request on GitHub. It needs the `gh` command (signed in) or `GITHUB_TOKEN`. Options: `--remote` (default `origin`), `--base-branch` (default: the repository's default branch), `--repo OWNER/NAME`.
 
-- It never pushes to the default branch, never forces, and never merges, approves or closes anything.
-- A second run builds the fix again and reuses the open pull request. A pull request that was closed is not opened again. A remote branch with a different commit is left alone.
+- It never pushes to the default branch, never forces, never deletes a branch, and never merges or approves anything. The only pull request it closes is its own, as described below.
+- A second run builds the fix again and reuses the open pull request. A remote branch with a different commit is left alone.
+- A pull request that a person closed without merging it is final: the same fix is not offered again. This is checked before anything is built and again before the push. After a merge, a checkout that does not contain it is told to update. When it was merged and the change was reverted later, the fix is offered again (delete the old branch first in per-package mode).
+- Only pull requests from the repository itself count, not those from forks, and only those of the account the token belongs to when GitHub tells which one that is.
+- The body says at the top when no tests were run, and with `--group lockfile` lists large version jumps and what is still open. An advisory counts as cleared only when no selected package of the lockfile still has it.
+
+With `--group lockfile` there is one open pull request per lockfile. When the base branch has moved on, the next run opens a new one and then closes the old one with a comment. It does so only while the old branch and pull request hold exactly the commit `bf fix` pushed, the new base contains the old one, and both have the same author. If someone added a commit, the old pull request is left alone and no second one is opened. If the checkout is older than the open pull request, nothing is replaced either. A run with other options replaces it only when it selects the same advisories; otherwise it stops with `pr-open`.
+
+When GitHub or the remote does not answer for one group, that group is `skipped` with the error in `pullRequest.error`, and the others go on.
+
 - The base commit must already be on the base branch, so nothing unpublished goes along.
 - It refuses to push when the repository's own git configuration sets credential helpers, URL rewrites, proxies or ssh commands.
 - `BF_GITHUB_API_URL` selects another API endpoint (https); it needs `GITHUB_TOKEN`.
@@ -101,4 +143,4 @@ What it cannot see: whether the new version is itself malicious or behaves diffe
 
 ## MCP
 
-`prepare_fix` does the same, local only: no push, no pull request, no repository code. The git repository must be inside an allowed root.
+`prepare_fix` does the same (`group: "lockfile"` included), local only: no push, no pull request, no repository code. The git repository must be inside an allowed root.

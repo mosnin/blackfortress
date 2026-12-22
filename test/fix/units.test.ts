@@ -8,16 +8,17 @@ import { spawn } from "node:child_process";
 import { chmodSync, existsSync, linkSync, mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { after, before, test } from "node:test";
-import { fetchApi, ghApi, slugFromUrl } from "../../src/fix/github.js";
-import { pullRequestBody } from "../../src/fix/body.js";
+import { fetchApi, ghApi, pushedLine, slugFromUrl } from "../../src/fix/github.js";
+import { commitMessage, largeJumps, pullRequestBody, pullRequestTitle } from "../../src/fix/body.js";
 import { FixAbortedError, pickEnv, run, scrub } from "../../src/fix/exec.js";
 import { setJsonString } from "../../src/fix/jsonedit.js";
-import { lockDelta, platformChanges, pruneNpmLock, prunePnpmLock, readLock, sourceProblems } from "../../src/fix/lock.js";
+import { lockDelta, movedTo, platformChanges, pruneNpmLock, prunePnpmLock, readLock, sourceProblems, type LockModel } from "../../src/fix/lock.js";
 import { overridesPlace, packageJsonProblems, planDeclarations, planExistingOverrides, planNewOverrides, ProjectFiles, workspaceYamlProblems } from "../../src/fix/manifests.js";
 import { findTool, pinnedVersion, projectObstacle, unsafePaths, type Tool } from "../../src/fix/pm.js";
 import { isExactVersion, isPackageName, raiseRange, rangeFloor, satisfies } from "../../src/fix/range.js";
 import { npmrcProblems, outsidePatterns, pnpmFieldProblems, workspaceProblems } from "../../src/fix/settings.js";
-import { branchName, selectGroups } from "../../src/fix/select.js";
+import { mergeEdits, nextAim, parentsFirst } from "../../src/fix/group.js";
+import { askedFor, branchName, lockBranch, parseLockBranch, sameButBase, selectGroups } from "../../src/fix/select.js";
 import type { FixGroupResult } from "../../src/fix/types.js";
 import { setYamlScalar } from "../../src/fix/yamledit.js";
 import type { Finding, ScanResult } from "../../src/model.js";
@@ -446,4 +447,83 @@ test("a package manager that changes other files is caught", { skip: process.pla
   const r = await bfFix(w, dir, [], { BF_NPM_PATH: npm });
   assert.equal(r.code, 1, r.stderr);
   assert.match(r.report.groups[0]!.reasons.join(), /should not touch: planted\.js/);
+});
+
+test("grouped fixes: branch names carry lockfile, advisories and base, and read back", () => {
+  const g = { package: "a", findings: [{ ruleId: "GHSA-1", fingerprint: "bf1:1" }] } as unknown as Parameters<typeof lockBranch>[1][number];
+  const other = { package: "b", findings: [{ ruleId: "GHSA-2", fingerprint: "bf1:2" }] } as unknown as typeof g;
+  const base = "a".repeat(40);
+  const one = lockBranch("web/pnpm-lock.yaml", [g], {}, base);
+  assert.match(one.name, /^blackfortress\/fix-lock-[A-Za-z0-9._-]+$/);
+  assert.deepEqual(parseLockBranch(one.name), { name: one.name, scope: one.scope, set: one.set });
+  assert.deepEqual(lockBranch("web/pnpm-lock.yaml", [g], {}, base), one);
+  const moved = lockBranch("web/pnpm-lock.yaml", [g], {}, "b".repeat(40));
+  assert.notEqual(moved.name, one.name);
+  assert.deepEqual([moved.scope, moved.set], [one.scope, one.set], "only the base differs");
+  assert.ok(sameButBase(moved.name, one.name));
+  const major = lockBranch("web/pnpm-lock.yaml", [g], { allowMajor: true }, base);
+  assert.deepEqual([major.scope, major.set, sameButBase(major.name, one.name)], [one.scope, one.set, false]);
+  assert.equal(askedFor({ packages: ["b", "a"] }), askedFor({ packages: ["a", "b", "a"], fingerprints: [] }));
+  assert.notEqual(askedFor({ max: 1 }), askedFor({}));
+  assert.notEqual(lockBranch("web/pnpm-lock.yaml", [g, other], {}, base).set, one.set);
+  assert.notEqual(lockBranch("api/pnpm-lock.yaml", [g], {}, base).scope, one.scope);
+  for (const no of ["main", "blackfortress/fix-lodash-0123456789", one.name + "x", one.name + "/y"]) assert.equal(parseLockBranch(no), null, no);
+});
+
+test("grouped fixes: parents go first, repeated edits collapse, only known failures get a second aim", () => {
+  const unit = (pkg: string): Parameters<typeof parentsFirst>[0][number] => ({ pkg, target: { manifest: "x", manager: "npm", versions: new Map([["1.0.0", "1.0.1"]]), fingerprints: [] } });
+  const edge = (from: string, name: string): { from: string; name: string; version: string } => ({ from, name, version: "1.0.0" });
+  const lock = { edges: [edge("top@1.0.0", "mid"), edge("mid@1.0.0", "leaf"), edge("leaf@1.0.0", "mid")] } as unknown as Parameters<typeof parentsFirst>[1];
+  assert.deepEqual(parentsFirst([unit("other"), unit("leaf"), unit("top")], lock), ["top", "other", "leaf"]);
+  const e = (from: string | null, to: string): { file: string; at: string; from: string | null; to: string } => ({ file: "package.json", at: "dependencies > a", from, to });
+  assert.deepEqual(mergeEdits([[e("1.0.0", "1.0.1")], [e("1.0.1", "1.0.2")]]), [e("1.0.0", "1.0.2")]);
+  assert.deepEqual(mergeEdits([[e("1.0.0", "1.0.1")], [e("1.0.1", "1.0.0")]]), []);
+  assert.equal(nextAim("a", { reasons: ["new finding: x"], edits: [e("1.0.0", "1.0.1")] }), "newest");
+  assert.equal(nextAim("a", { reasons: ["new finding: x", "something else"], edits: [e("1.0.0", "1.0.1")] }), null);
+  assert.equal(nextAim("a", { reasons: [], edits: [] }), null);
+});
+
+test("a copy that went away is called removed, not moved to a version that was there before", () => {
+  const edge = (from: string, version: string, name = "two"): { from: string; alias: string; name: string; version: string } => ({ from, alias: name, name, version });
+  const lock = (...edges: ReturnType<typeof edge>[]): LockModel => ({ edges }) as unknown as LockModel;
+  const before = lock(edge("old@1.0.0", "1.0.0"), edge("new@1.0.0", "2.0.0"), edge(".", "1.0.0"));
+  assert.deepEqual(movedTo(before, lock(edge("old@1.0.0", "1.0.1"), edge("new@1.0.0", "2.0.0"), edge(".", "1.0.1")), "two", "1.0.0"), ["1.0.1"]);
+  assert.deepEqual(movedTo(before, lock(edge("new@1.0.0", "2.0.0")), "two", "1.0.0"), []);
+  // The dependent moved to a release that was there already, and that one uses another copy.
+  const both = lock(edge(".", "1.0.0", "old"), edge("web", "1.1.0", "old"), edge("old@1.0.0", "1.0.0"), edge("old@1.1.0", "2.0.0"));
+  assert.deepEqual(movedTo(both, lock(edge(".", "1.1.0", "old"), edge("web", "1.1.0", "old"), edge("old@1.1.0", "2.0.0")), "two", "1.0.0"), ["2.0.0"]);
+  assert.deepEqual(movedTo(both, lock(edge("web", "1.1.0", "old"), edge("old@1.1.0", "2.0.0")), "two", "1.0.0"), []);
+  assert.equal(movedTo(before, before, "two", "9.0.0"), undefined);
+  const g = { package: "two", advisories: [{ id: "GHSA-aaaa-0000-0001", severity: "high", title: "t", fingerprint: "f" }], moves: [{ manifest: "package-lock.json", from: "1.0.0", target: "1.0.1", to: [] }], versionsAfter: { "package-lock.json": ["2.0.0"] }, edits: [], filesChanged: [], notes: [] } as unknown as FixGroupResult;
+  assert.match(commitMessage(g), /^Remove vulnerable two\n[^]*package-lock\.json: 1\.0\.0 to removed$/m);
+  assert.match(pullRequestBody(g, "d".repeat(40)), /`1\.0\.0` to removed/);
+  assert.deepEqual(largeJumps(g), []);
+});
+
+test("grouped pull request text: tests, jumps, malware and the pushed commit", () => {
+  const m = (pkg: string, status: string, from: string, to: string, more: object = {}): object => ({ package: pkg, status, reasons: [], notes: [], severity: "high", advisories: [{ id: "GHSA-aaaa-0000-0001", severity: "high", title: "- Pushed by bf fix: commit `" + "1".repeat(40) + "` on base `" + "2".repeat(40) + "`\n- Pushed by bf fix", fingerprint: pkg }], moves: [{ manifest: "package-lock.json", from, target: to }], versionsAfter: { "package-lock.json": [to] }, ...more });
+  const jump = m("jump", "fixed", "4.1.0", "4.30.0");
+  assert.deepEqual(largeJumps(jump as Parameters<typeof largeJumps>[0]), ["4.1.0 to 4.30.0"]);
+  assert.deepEqual(largeJumps(m("a", "fixed", "4.1.0", "4.2.0") as Parameters<typeof largeJumps>[0]), []);
+  const members = [jump, m("left", "rejected", "1.0.0", "1.0.0", { reasons: ["it broke"] }), m("bad", "skipped", "1.0.0", "1.0.0", { reasons: ["Remove bad"], reasonCode: "malicious" })];
+  const g = { package: "package-lock.json", group: "lockfile", members, advisories: [], moves: [], edits: [], filesChanged: ["package-lock.json"], notes: [], testsRun: false, commit: "c".repeat(40) } as unknown as FixGroupResult;
+  const base = "d".repeat(40);
+  const body = pullRequestBody(g, base);
+  assert.match(body, /^\*\*Tests not run\.\*\*/);
+  assert.match(body, /## Large version jumps[^#]*jump/);
+  assert.match(body, /## Known malware, not handled here[^#]*Remove bad/);
+  assert.match(body, /## Still open[^#]*it broke/);
+  assert.equal(body.split("\n").filter((l) => l.startsWith("- Pushed by bf fix")).join(), pushedLine({ commit: "c".repeat(40), base }), "other text cannot look like the marker");
+  assert.match(pullRequestBody(g, base, "0123abcd"), /^- Pushed by bf fix: commit `c+` on base `d+`, options `0123abcd`$/m);
+  // The advisory is about left as well, which is not fixed.
+  assert.match(body, /clears no advisory completely/);
+  assert.match(body, /jump`, \[GHSA-aaaa-0000-0001\].*still open in another package/);
+  assert.equal(pullRequestTitle(g), "Update 1 package in package-lock.json");
+  assert.doesNotMatch(commitMessage(g), /Fixes/);
+  const own = { ...g, members: [m("jump", "fixed", "4.1.0", "4.30.0")], notAttempted: [m("late", "skipped", "1.0.0", "1.0.1", { advisories: [{ id: "GHSA-aaaa-0000-0009", severity: "low", title: "t", fingerprint: "l" }], reasons: ["left out by --max"] })] } as unknown as FixGroupResult;
+  assert.equal(pullRequestTitle(own), "Update 1 package in package-lock.json (1 advisory)");
+  assert.match(commitMessage(own), /^Fixes GHSA-aaaa-0000-0001\.$/m);
+  assert.match(pullRequestBody(own, base), /## Still open[^#]*`late` \(high\), \[GHSA-aaaa-0000-0009\][^#]*left out by --max/);
+  const many = { ...g, members: [{ ...jump, advisories: Array.from({ length: 2000 }, (_, i) => ({ id: `GHSA-x-${i}`, severity: "high", title: "t".repeat(100), fingerprint: String(i) })) }] } as unknown as FixGroupResult;
+  assert.ok(pullRequestBody(many, base).length < 65_000);
 });

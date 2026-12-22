@@ -43,6 +43,7 @@ export function parseYaml(source: string): YamlValue {
 function toLines(source: string): Line[] {
   const out: Line[] = [];
   const raw = source.replace(/^\uFEFF/, "").split(/\r?\n/);
+  let ended = false;
   for (let n = 0; n < raw.length; n++) {
     const full = raw[n]!;
     if (/^\s*$/.test(full)) {
@@ -56,7 +57,13 @@ function toLines(source: string): Line[] {
       out.push({ indent: -1, text: "", no: n + 1 });
       continue;
     }
-    if (indent === 0 && (text === "---" || text === "...")) continue;
+    if (indent === 0 && (text === "---" || text === "...")) {
+      // Reading a second document into the first would overwrite its keys.
+      if (ended || (text === "---" && out.some((l) => l.indent >= 0))) throw new YamlError(`line ${n + 1}: more than one document`);
+      ended = text === "...";
+      continue;
+    }
+    if (ended) throw new YamlError(`line ${n + 1}: more than one document`);
     out.push({ indent, text, no: n + 1 });
   }
   // Blank lines matter only inside block scalars; keep them there, drop the rest.
@@ -147,6 +154,7 @@ function parseMap(st: State, indent: number, depth: number): YamlMap {
     const colon = findMapColon(line.text);
     if (colon < 0) throw new YamlError(`line ${line.no}: expected "key: value"`);
     const key = unquoteKey(line.text.slice(0, colon).trim(), line.no);
+    if (key in out) throw new YamlError(`line ${line.no}: duplicate key`);
     const rest = line.text.slice(colon + 1).trim();
     st.i++;
     if (rest === "") {

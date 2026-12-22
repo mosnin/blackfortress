@@ -245,7 +245,11 @@ describe("tools", () => {
       for (const o of seen) for (const k of ["pullRequest", "runCommands"]) assert.equal(k in o, false, k);
       for (const bad of [{ openPr: true }, { push: true }, { runCommands: true }, { remote: "origin" }]) assert.equal((await call(s, "prepare_fix", { path: root, ...bad })).isError, true);
       assert.equal((await call(s, "prepare_fix", { path: outside })).isError, true);
+      assert.equal((await call(s, "prepare_fix", { path: root, group: "package" })).isError, true);
       assert.equal(seen.length, 1);
+      assert.equal("group" in seen[0]!, false);
+      await call(s, "prepare_fix", { path: root, group: "lockfile" });
+      assert.deepEqual([seen[1]!["group"], seen[1]!["max"]], ["lockfile", 100]);
     } finally {
       setFixForTests(undefined);
     }
