@@ -2,10 +2,12 @@
 // Copyright (c) 2026 mosnin
 //
 // Fix verification. A fix counts only when a fresh scan, compared with a
-// pinned baseline, shows every target gone for the right reason: not
-// suppressed, not hidden from the scanner, not lost to worse coverage, and
-// with no new finding at or above the threshold. Then the policy's verify
-// commands must pass. Every run writes evidence, whatever the verdict.
+// pinned baseline, no longer reports any target: not because it is
+// suppressed, hidden from the scanner or lost to worse coverage, not while
+// the reported line still stands, and with no new finding at or above the
+// threshold. Then the policy's verify commands must pass. What the scan
+// cannot prove is called "no longer reported", not "fixed"; see gone.ts.
+// Every run writes evidence, whatever the verdict.
 
 import { existsSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -21,6 +23,8 @@ import { isInside } from "../safefs.js";
 import { HarnessInputError } from "./errors.js";
 import { DEFAULT_COMMAND_TIMEOUT_MS, runPolicyCommand } from "./commands.js";
 import { writeEvidence } from "./evidence.js";
+import { judgeGone } from "./gone.js";
+import { standingLines } from "./oldline.js";
 import type { CommandRecord, TargetRecord, VerifyOptions, VerifyResult } from "./types.js";
 import { coverageRank, displayPath, errorMessage, findingPath, gapsElsewhere, git, gitHead, kindFullyCovered, leftOut, readJson, resolveInside, settled } from "./util.js";
 
@@ -141,6 +145,7 @@ export function weakenedCoverage(refRaw: string | null, current: { scanners: { d
 
 /** Start of the note for a new finding that is less severe than failOn. */
 export const BELOW_THRESHOLD = "new finding below the threshold: ";
+const NO_LONGER_REPORTED = "no longer reported: ";
 
 /** One finding in one line, as reasons and notes name it. */
 export function describeFinding(f: Finding): string {
@@ -219,6 +224,9 @@ export async function verifyFix(opts: VerifyOptions): Promise<VerifyResult> {
     return unpinned.find((m) => m.path.startsWith(dir) && sameFamily(lockfile, m.path));
   };
 
+  const vanished = targetFps.flatMap((fp) => (baselineByFp.has(fp) && !afterByFp.has(fp) ? [baselineByFp.get(fp)!] : []));
+  const standing = standingLines(root, head === null ? null : baseRefArg, vanished, true);
+  const unproven: string[] = [];
   const targets: TargetRecord[] = [];
   let unchangedGaps = false;
   for (const fp of targetFps) {
@@ -257,10 +265,25 @@ export async function verifyFix(opts: VerifyOptions): Promise<VerifyResult> {
         hold.push(`unconfirmed: ${describeFinding(before)} is gone together with the lockfile, but ${manifest.path} ${manifest.reason}`);
       }
     }
-    if (rec.outcome === "fixed" && isMaliciousAdvisory(before)) notes.push(`${before.package?.name ?? before.ruleId} was a known malicious package. It is gone from the lockfile, but machines and CI jobs that installed it are still exposed: rebuild them and rotate the credentials the install could reach.`);
+    if (rec.outcome === "fixed") {
+      const gone = judgeGone(before, after, standing.get(fp));
+      if (gone.outcome === "unconfirmed" || gone.untouched) {
+        rec.outcome = "unconfirmed";
+        hold.push(`unconfirmed: ${describeFinding(before)} is not reported any more, but ${gone.why}`);
+      } else {
+        rec.outcome = gone.outcome;
+        if (gone.outcome === "no-longer-reported") unproven.push(`${describeFinding(before)}: ${gone.why}`);
+      }
+    }
+    if ((rec.outcome === "fixed" || rec.outcome === "no-longer-reported") && isMaliciousAdvisory(before)) notes.push(`${before.package?.name ?? before.ruleId} was a known malicious package. It is gone from the lockfile, but machines and CI jobs that installed it are still exposed: rebuild them and rotate the credentials the install could reach.`);
     targets.push(rec);
   }
 
+  if (unproven.length > 0) {
+    notes.push(`${unproven.length} of ${targets.length} ${targets.length === 1 ? "target is" : "targets are"} no longer reported, which is no proof of a repair: read the change`);
+    notes.push(...unproven.slice(0, 20).map((t) => `${NO_LONGER_REPORTED}${t}`));
+    if (unproven.length > 20) notes.push(`${NO_LONGER_REPORTED}${unproven.length - 20} more`);
+  }
   if (unchangedGaps) {
     const files = after.coverage.flatMap((c) => c.notRead ?? []);
     notes.push(`${files.length} ${files.length === 1 ? "file was" : "files were"} not checked, neither in the baseline nor now, and did not change: ${files.slice(0, 5).map((g) => `${g.path} (${g.reason})`).join(", ")}${files.length > 5 ? ` and ${files.length - 5} more` : ""}`);

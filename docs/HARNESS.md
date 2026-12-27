@@ -43,6 +43,9 @@ Checks, in order. Any **rejection** makes the verdict `rejected`; otherwise any 
 | A target is absent, but its file still exists and is no longer scanned (new exclude, new `.gitignore` entry, padded past the size limit). | Reject: "hidden instead of fixed". |
 | A target is absent, but the scanner that finds it did not run fully. | Hold: unconfirmed. Only a note when all that is missing are dependency files that were unread in the baseline too, did not change since, and are not the file of the target. |
 | A target is absent and its scanner ran, but did not take all of its file in (`coverage.incompleteFiles`), and the baseline did not leave out the same part. | Hold: unconfirmed. |
+| A code, configuration or secret target is absent, but the reported line still stands in its file or in one that changed since `baseRef`. | Hold: unconfirmed. |
+| A dependency or license target is absent, but the version it was reported for is still installed, or the entry of the package downloads something else than it states. | Hold: unconfirmed. |
+| Any other target that is absent. | Passes, as `fixed` where that is shown and as `no-longer-reported` with a note where it is not. See below. |
 | No new active finding at or above `failOn`. | Reject for each new one. |
 | New active findings below `failOn`. | Note for each, up to 20. |
 | A known finding covers vulnerable versions it did not cover before. | Reject when it is at or above `failOn` and more versions came than went; otherwise a note. |
@@ -53,6 +56,20 @@ Checks, in order. Any **rejection** makes the verdict `rejected`; otherwise any 
 | No scanner disable, no exclude glob and no ignore that accepts unread files (`BF-SCA-NOT-READ`, or a path alone) was added to the policy or renewed compared with `baseRef` (a new, untracked policy file counts). | Reject: a person must commit policy changes first. |
 | A dependency target is absent because its lockfile is gone, and no manifest there declares dependencies that nothing pins. | Hold: "gone together with the lockfile". |
 | With `runCommands`, each `verify.commands` entry exits 0. | Reject on a non-zero exit, hold on a timeout. |
+
+### `fixed` and `no-longer-reported`
+
+The scanners match lines and versions. That a report ended is evidence, not proof: a formatter, a comment or an apostrophe above a line can end it while the code stays. So each target has one of these outcomes, decided by `judgeGone()` in `harness/gone.ts` for `bf verify`, `bf fix`, `bf routine` and `bf fleet run` alike:
+
+- `fixed`: the lockfile was read, has the package in a version that the same rule does not report, and installs that version from an address that belongs to it.
+- `no-longer-reported`: the scanner looked and does not report it any more. This is what a repair of code, configuration or a secret gets, a package that left the lockfile or comes from an address that no advisory is compared with, a Composer package (`composer.lock` names a commit, not a version), a license, and a finding only an external scanner made. It passes, and a note says why it is no proof. Whoever reports such a result should use the same words.
+- `unconfirmed`: it says nothing, and the verdict is `hold`.
+
+A reported line still stands when its words and signs are found in the same order. White space, quotes, commas, semicolons, parentheses and backslashes are left out, because formatters move them, and a comment sign in front or a comment behind changes nothing. A further word on the line does: `yaml.load(f, Loader=yaml.SafeLoader)` is a repair of `yaml.load(f)`. So does another sign, because a query with a placeholder has the same words as the one that was glued together. When the same line stands elsewhere too, it counts only when none of them went away.
+
+The earlier line is read from `baseRef`, when a scan of the file there gives the same finding, and otherwise from the snippet in the baseline. A masked secret is then known by its first characters only. Findings whose line only names the place (`location.anchor`: a Dockerfile without `USER`, a container without limits) are repaired beside it and are not looked for. For a call over several lines, the lines up to the one the rule needs count as the reported line (`location.endLine`).
+
+A repair that leaves the reported line as it is, by a check above it for example, holds. A person has to look at it.
 
 Protected files: `test/**`, `tests/**`, `__tests__/**`, `spec/**`, `*.test.*`, `*.spec.*`, `*_test.go`, `test_*.py`, `*_test.py`, `*Test.java`, plus `verify.protect` from the current policy and from the policy at `baseRef`. Each glob is matched against the path and every trailing part of it, so `test/**` also covers `packages/api/test/x.js`.
 

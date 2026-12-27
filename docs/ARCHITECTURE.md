@@ -17,7 +17,7 @@ src/
   discover.ts       file walker: excludes, .gitignore, binary and size limits, no symlink escape
   scan.ts           orchestrator: runs scanners, dedupes, applies policy, computes verdict and hashes
   priority.ts       the order findings are worked through: malware, exploited, severity, runtime before dev-only
-  baseline.ts       new / existing / fixed / regressed comparison between two scans
+  baseline.ts       new / existing / gone / regressed comparison between two scans
   index.ts          library entry point
   sca/              lockfile parsers, OSV client with cache, CVSS scoring, upgrade targets, malicious.ts for known malware, kev.ts for known exploitation, exposure.ts for dev or runtime scope, manifests.ts for dependencies no lockfile pins
   secrets/          secret rules, entropy check, redaction; shape.ts tells typed stand-ins from generated values
@@ -85,9 +85,9 @@ The last two are named in the coverage detail but do not hold the scan in direct
 
 When unread files are the only gap, `coverage.notRead` lists them, with a hash of those whose text could be read. `verifyFix` uses it: a fix is confirmed although the scan is partial when the same files were unread in the baseline, did not change, and the fixed file is not among them.
 
-`coverage.incompleteFiles` lists every file a scanner did not take in full, also where that does not make it partial: a gap that an ignore accepts, a lockfile in test input, and lines too long for the code rules or the generic secret rules, if they could hold a finding. `sha256` stands for the part that was left out. `settled()` in `harness/util.ts` decides with it whether a finding that is no longer reported is gone. `verifyFix`, the routine and `bf fleet run` call it: such a file settles nothing unless the same part was left out when the finding was last seen.
+`coverage.incompleteFiles` lists every file a scanner did not take in full, also where that does not make it partial: a gap that an ignore accepts, a lockfile in test input, and lines too long for the code rules or the generic secret rules, if they could hold a finding. `sha256` stands for the part that was left out. `settled()` in `harness/util.ts` decides with it whether the place of a finding that is no longer reported was examined at all. `verifyFix`, the routine and `bf fleet run` call it: such a file settles nothing unless the same part was left out when the finding was last seen. `judgeGone()` in `harness/gone.ts` then says what the scan shows about it: `fixed`, `no-longer-reported` or `unconfirmed`. See [HARNESS.md](HARNESS.md#fixed-and-no-longer-reported).
 
-`coverage.notCompared` of the sca scanner names the packages in a lockfile that come from a git or web address, with the host and path of that address. They have no registry version, so no advisory is compared with them. It also names the entries of the next section, whose version says nothing about what is installed. None of them makes the scan partial. Whoever reads the result can say that nothing is known about them, and that a finding in a package that moved to such an address is not fixed.
+`coverage.notCompared` of the sca scanner names the packages in a lockfile that come from a git or web address, with the host and path of that address. They have no registry version, so no advisory is compared with them. It also names the entries of the next section, whose version says nothing about what is installed. None of them makes the scan partial. Whoever reads the result can say that nothing is known about them. A finding in a package that moved to such an address is not counted as fixed.
 
 To accept a gap, add an entry to `ignores` in `.blackfortress.json` with the `path`, a `reason`, an `expires` date and preferably an `owner`. With `"ruleId": "BF-SCA-NOT-READ"` it accepts only that; without a `ruleId` it also accepts every finding on that path. An `exclude` alone is not enough, and an expired entry holds the scan again. Packages without an answer from the advisory service cannot be accepted this way.
 

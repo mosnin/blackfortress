@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://blackfortress.invalid/schemas/events/finding.resolved.json",
   "title": "com.admetos.blackfortress.finding.resolved data",
-  "description": "A finding left the active set. fixed: a later scan with full coverage no longer shows it (a scan with partial coverage never resolves a finding). accepted: a person recorded a risk acceptance with a reason and an expiry.",
+  "description": "A finding left the active set. fixed: a later scan shows the package in a version that is not reported. no-longer-reported: a later scan with full coverage does not show it any more, which is no proof of a repair. A scan with partial coverage never resolves a finding. accepted: a person recorded a risk acceptance with a reason and an expiry.",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -24,6 +24,7 @@
     "resolution": {
       "enum": [
         "fixed",
+        "no-longer-reported",
         "accepted"
       ]
     },
@@ -123,7 +124,7 @@
       "if": {
         "properties": {
           "resolution": {
-            "const": "fixed"
+            "enum": ["fixed", "no-longer-reported"]
           }
         }
       },

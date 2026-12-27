@@ -107,9 +107,13 @@ describe("bf fix --group lockfile", { concurrency: 4 }, () => {
     const r = await bfFix(w, repos["parent"]!, LOCKFILE);
     assert.equal(r.code, 0, r.stderr);
     const g = group(r);
-    assert.deepEqual(summary(g), { "vuln-a": "fixed", "vuln-parent": "fixed", "vuln-major": "fixed" });
+    assert.deepEqual(summary(g), { "vuln-a": "fixed", "vuln-parent": "fixed", "vuln-major": "no-longer-reported" });
     assert.match(member(g, "vuln-major").notes.join(), /Not updated itself/);
     for (const m of g.members!) for (const v of m.moves) assert.deepEqual(v.to, m.versionsAfter!["package-lock.json"], m.package);
+    assert.deepEqual(member(g, "vuln-major").versionsAfter, { "package-lock.json": [] });
+    const message = git(repos["parent"]!, "log", "-1", "--format=%B", g.branch!);
+    assert.match(message, /^Fixes GHSA-aaaa-0000-0001, /m);
+    assert.match(message, /^No longer reported: GHSA-aaaa-0000-0002\.$/m, "vuln-major left the lockfile");
   });
 
   test("a copy that disappears is reported as removed, not as moved to another copy that was there", async () => {
@@ -126,7 +130,7 @@ describe("bf fix --group lockfile", { concurrency: 4 }, () => {
     const dir = repos["line"]!;
     const r = await bfFix(w, dir, LOCKFILE);
     assert.equal(r.code, 0, r.stderr);
-    assert.deepEqual(summary(group(r)), { "vuln-line": "fixed", "vuln-major": "fixed" });
+    assert.deepEqual(summary(group(r)), { "vuln-line": "fixed", "vuln-major": "no-longer-reported" });
     assert.equal(JSON.parse(show(dir, group(r).branch!, "package.json")).dependencies["vuln-line"], "^1.1.0");
   });
 

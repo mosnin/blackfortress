@@ -44,10 +44,10 @@ Without `--group`, the branches all start from the same commit and most of them 
 - What was left over is tried once more after the others are in.
 - Every step gets the checks of step 4 above, against the step before and against the base commit, and a dependency scan. The finished tree then gets one full `verifyFix` against the original pinned baseline.
 - `verify.commands` run once, at the end. When they fail, the whole group is `rejected` and there is no branch. `bf fix` does not search for the package at fault; run without `--group` for that.
-- A package that disappeared or moved because of another package's update is `fixed` with a note.
+- A package that moved because of another package's update is `fixed` with a note. One that left the lockfile is `no-longer-reported`.
 - `--max` counts packages over all lockfiles. What it leaves out is in `notAttempted` of the group and under "Still open" in the pull request. The branch name depends on the lockfile, the base commit, the selected advisories and `--allow-major`.
 
-The group is `fixed` when its branch is verified, even if some members are not. The exit code is `0` only when every member is fixed.
+The group is `fixed` when its branch is verified, even if some members are not. The exit code is `0` only when every member is fixed or no longer reported.
 
 ## Known malware
 
@@ -57,7 +57,8 @@ A package with a `MAL-` advisory is never updated and never reported as `fixed`,
 
 | Status | Meaning |
 |---|---|
-| `fixed` | Verified by re-scan. `testsRun` says whether tests ran as well; by default they did not. |
+| `fixed` | Verified by re-scan: the lockfile has the package in a version that is not reported. `testsRun` says whether tests ran as well; by default they did not. |
+| `no-longer-reported` | Verified by re-scan as well, but the package left the lockfile, and nothing says what does its work now. |
 | `proposed-unverified` | The branch exists, but verification was incomplete (for example a scanner could not run fully). |
 | `skipped` | Not attempted, or not possible without a decision by a person. The reason is given. |
 | `rejected` | Attempted and thrown away. No branch. The reason is given. |
@@ -73,7 +74,7 @@ Some reasons also come as a `reasonCode`:
 | `declined` | A person closed the pull request for this fix without merging it. |
 | `malicious` | Known malware: a person has to remove it. |
 
-Exit codes: `0` everything selected is fixed, `1` something is not (including packages left out by `--max`, or an incomplete dependency scan), `2` invalid input or an error. `--dry-run` exits `0` when it can plan, whatever the plan contains.
+Exit codes: `0` everything selected is fixed or no longer reported, `1` something is not (including packages left out by `--max`, or an incomplete dependency scan), `2` invalid input or an error. `--dry-run` exits `0` when it can plan, whatever the plan contains.
 
 ## How a version is changed
 

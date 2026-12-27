@@ -12,8 +12,15 @@ export const BRANCH_PREFIX = "blackfortress/fix-";
 
 export type NodeManager = "npm" | "pnpm";
 
-/** "planned" appears only in dry runs. */
-export type FixStatus = "fixed" | "proposed-unverified" | "skipped" | "rejected" | "planned";
+/**
+ * "fixed": the lockfile has the package in a version that is not reported.
+ * "no-longer-reported": the package left the lockfile, and nothing says what
+ * took its place. "planned" appears only in dry runs.
+ */
+export type FixStatus = "fixed" | "no-longer-reported" | "proposed-unverified" | "skipped" | "rejected" | "planned";
+
+/** Whether the update did what it was asked to: none of the advisories is reported any more. */
+export const cleared = (r: { status: FixStatus }): boolean => r.status === "fixed" || r.status === "no-longer-reported";
 
 /**
  * Why something was not done, for callers that act on it:
@@ -103,7 +110,7 @@ export interface FixPullRequest {
 /** One package of a lockfile group. Its fields mean what they mean on a result for a single package. */
 export interface FixMember {
   package: string;
-  /** "fixed" when none of `advisories` is left on the group's branch. */
+  /** "fixed" or "no-longer-reported" when none of `advisories` is left on the group's branch. */
   status: FixStatus;
   reasons: string[];
   reasonCode?: FixReasonCode;

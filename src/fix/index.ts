@@ -32,9 +32,9 @@ import { ManifestError, planDeclarations, planExistingOverrides, type ProjectFil
 import { findTool, pinnedVersion, type PmContext } from "./pm.js";
 import { checkTree, commitTree, findEarlier, FIXES_DIR, inPrefix, installAll, installedMalware, installedVersions, managerOf, NO_COMMANDS, openProject, refused, remainingVersions, staleLocks, stopped, takeBranch, takeEarlier, unreachable, versionProblems, type AddTree, type Project, type Run, type Tree } from "./project.js";
 import { advisoryRefs, branchName, compareGroups, lockBranch, lockDirOf, selectGroups, type Group } from "./select.js";
-import { FIX_SCHEMA, type FixGroupResult, type FixOptions, type FixReport, type ManifestEdit } from "./types.js";
+import { cleared, FIX_SCHEMA, type FixGroupResult, type FixOptions, type FixReport, type ManifestEdit } from "./types.js";
 
-export { FIX_SCHEMA, BRANCH_PREFIX } from "./types.js";
+export { cleared, FIX_SCHEMA, BRANCH_PREFIX } from "./types.js";
 export type * from "./types.js";
 export { largeJumps, newVersions } from "./body.js";
 export { PublishError } from "./github.js";
@@ -175,7 +175,7 @@ export async function runFix(opts: FixOptions): Promise<FixReport> {
       }
     }
 
-    const allFixed = results.every((r) => r.status === "fixed" && r.pullRequest?.error === undefined && (r.members ?? []).every((m) => m.status === "fixed"));
+    const allFixed = results.every((r) => cleared(r) && r.pullRequest?.error === undefined && (r.members ?? []).every(cleared));
     const covered = dependencyCoverage === "ran" || dependencyCoverage === "skipped";
     const exitCode = opts.dryRun || (allFixed && notAttempted.length === 0 && covered) ? 0 : 1;
     const reportRel = opts.dryRun || results.length === 0 ? null : join(FIXES_DIR, `${startedAt.replace(/[-:]|\.\d+/g, "")}-${base.slice(0, 8)}.json`);
@@ -287,7 +287,7 @@ async function fixGroup(run: Run, g: Group, result: FixGroupResult, addTree: Add
   if (aim === null) return first;
   run.log(aim === "installed" ? `fix: ${g.package}: the smallest fixed version moves an unaffected copy down, trying the version already installed` : `fix: ${g.package}: the smallest fixed version brings other vulnerable packages, trying the newest on its release line`);
   const second = await attemptGroup(run, g, structuredClone(result), addTree, cleaner, aim);
-  if (second.status !== "fixed" && second.status !== "proposed-unverified") {
+  if (!cleared(second) && second.status !== "proposed-unverified") {
     if (aim === "newest") first.notes.push(`The newest release on the same line was tried as well and did not pass: ${second.reasons.join("; ")}`);
     return first;
   }
@@ -385,7 +385,7 @@ async function attemptGroup(run: Run, g: Group, result: FixGroupResult, addTree:
     const taken = await takeBranch(run, { branch, commit: made.commit, same: made.same, earlier, replaced: old !== null }, result);
     if (taken !== null) return { ...done(taken.status, taken.reason), reasonCode: taken.code };
     if (v.verdict !== "verified") return done("proposed-unverified", ...v.reasons);
-    const ok = done("fixed");
+    const ok = done(v.targets.every((t) => t.outcome === "fixed") ? "fixed" : "no-longer-reported");
     if (run.publisher) {
       try {
         // Building took a while. Someone may have closed or merged the pull request since.

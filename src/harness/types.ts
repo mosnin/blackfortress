@@ -7,6 +7,7 @@
 import type { AffectedVersion, Ecosystem, Location, ScanOptions, ScanResult, Severity } from "../model.js";
 import type { IgnoreRule, Policy } from "../policy.js";
 import type { ScanHooks } from "../scan.js";
+import type { GoneOutcome } from "./gone.js";
 
 export type FixPlanKind = "upgrade" | "remove" | "rotate-secret" | "edit" | "replace-license" | "policy";
 
@@ -81,7 +82,8 @@ export interface CommandRecord {
   outputTail: string;
 }
 
-export type TargetOutcome = "fixed" | "present" | "suppressed" | "hidden" | "unconfirmed";
+/** "fixed" is shown by the lockfile. "no-longer-reported" passes too, but is no proof; see gone.ts. */
+export type TargetOutcome = GoneOutcome | "present" | "suppressed" | "hidden";
 
 export interface TargetRecord {
   fingerprint: string;
@@ -143,9 +145,12 @@ export interface RoutineReport {
   markdownPath: string;
   previousEntry: string | null;
   added: RoutineFindingRef[];
+  /** Shown to be gone: the lockfile has the package in a version that is not reported. */
   fixed: RoutineFindingRef[];
+  /** Gone from a scan that did look, which is no proof of a repair. Additive, optional. */
+  noLongerReported?: RoutineFindingRef[];
   regressed: RoutineFindingRef[];
-  /** Gone from the scan, but the scanner that owns them did not run fully, so they are not counted as fixed. */
+  /** Gone from the scan, but the scanner that owns them did not run fully, or the reported line still stands. They count as open. */
   unconfirmed: RoutineFindingRef[];
   /** New dependency findings on packages whose version did not change: newly published advisories. */
   newAdvisories: RoutineFindingRef[];

@@ -287,7 +287,7 @@ const verifyFixTool: ToolDef = {
   name: "verify_fix",
   title: "Verify a fix",
   description:
-    "Re-scans the repository and compares it with the last saved scan to prove the targeted findings are gone and nothing new appeared. Writes evidence under .blackfortress/. With runCommands it also runs the verify commands from the repository policy; leave it off unless a person asked for that.",
+    "Re-scans the repository and compares it with the last saved scan to check that the targeted findings are gone and nothing new appeared. A target is fixed only where the lockfile shows it; no-longer-reported passes too but proves nothing, so say it in those words. Writes evidence under .blackfortress/. With runCommands it also runs the verify commands from the repository policy; leave it off unless a person asked for that.",
   inputSchema: {
     type: "object",
     properties: {

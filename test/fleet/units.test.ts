@@ -9,7 +9,7 @@ import { isSlug, parseFleetConfig } from "../../src/fleet/config.js";
 import { afterFailure, afterScan, plain, readLedger, type RepoLedger } from "../../src/fleet/ledger.js";
 import { code, digestIds, makeDigests, risksMarkdown } from "../../src/fleet/report.js";
 import type { FleetScan } from "../../src/fleet/scan-child.js";
-import type { Finding, Severity } from "../../src/model.js";
+import type { Finding, PackageRef, Severity } from "../../src/model.js";
 import { fleetJson } from "./helpers.js";
 
 test("only a plain owner/name is a slug", () => {
@@ -69,11 +69,12 @@ test("suppressed findings are never announced; the end of a suppression is", () 
   assert.equal(last.lastScan!.suppressed, 1);
 });
 
-test("fixed needs full coverage of the scanner and of the file", () => {
+test("an end needs full coverage of the scanner and of the file, and is not called fixed for code", () => {
   const f = finding("1", "high");
   assert.equal(runs(scan([f]), scan([], { coverage: without("sast", { status: "partial" }) })).last.findings["1"]!.state, "unconfirmed");
   assert.equal(runs(scan([f]), scan([], { unexamined: ["a.js"] })).last.findings["1"]!.state, "unconfirmed");
-  assert.equal(runs(scan([f]), scan([], { coverage: without("license", { status: "partial" }) })).last.findings["1"]!.state, "fixed");
+  const ended = runs(scan([f]), scan([], { coverage: without("license", { status: "partial" }) })).last.findings["1"]!;
+  assert.deepEqual([ended.state, ended.unproven], ["fixed", true]);
   // Seen again after a gap: known, not news.
   assert.deepEqual(runs(scan([f]), scan([], { unexamined: ["a.js"] }), scan([f])).why, [["first scan"], [], []]);
 });
@@ -104,6 +105,33 @@ test("a finding in a lockfile that is gone is fixed when nothing is left to scan
   assert.equal(end("dependency", { coverage: none }), "unconfirmed", "still there, but not taken for a lockfile");
   assert.equal(end("dependency", { gone, coverage: without("sca", { status: "skipped", detail: "disabled by policy" }) }), "unconfirmed");
   assert.equal(end("dependency", { gone, coverage: without("sca", { status: "partial" }) }), "unconfirmed", "it may have moved to where nobody looked");
+});
+
+test("fixed is for a package that is installed in another version; the digest tells the two apart", () => {
+  const at = (version: string): PackageRef => ({ ecosystem: "npm", name: "a", version, manifest: "package-lock.json" });
+  const dep = finding("1", "high", { kind: "dependency", source: "bf-sca", ruleId: "GHSA-a", location: undefined, package: at("1.0.0") } as Partial<Finding>);
+  const end = (extra: Partial<FleetScan>): unknown[] => {
+    const step = afterScan(afterScan(null, scan([dep, finding("2", "high")]), meta).ledger, scan([], extra), meta);
+    const row = step.ledger.findings["1"]!;
+    return [row.state, row.unproven, step.fixed, step.noLongerReported];
+  };
+  assert.deepEqual(end({ packages: [at("1.0.1")] }), ["fixed", undefined, ["1"], ["2"]]);
+  assert.deepEqual(end({ packages: [] }), ["fixed", true, [], ["1", "2"]]);
+  assert.deepEqual(end({}), ["fixed", true, [], ["1", "2"]], "a scan that does not name the packages shows nothing");
+  assert.deepEqual(end({ packages: [at("1.0.0")] }), ["fixed", true, [], ["1", "2"]]);
+  assert.deepEqual(end({ packages: [at("1.0.1")], coverage: without("sca", { notCompared: [{ path: "package-lock.json", name: "a", from: "git.example.test/a" }] }) }), ["fixed", true, [], ["1", "2"]]);
+
+  const step = afterScan(afterScan(null, scan([dep, finding("2", "high")]), meta).ledger, scan([finding("3", "high")], { packages: [at("1.0.1")] }), meta);
+  const body = makeDigests(step.alerts, [], [{ repo: "acme/a", ledger: step.ledger, problem: null, fixed: step.fixed, noLongerReported: step.noLongerReported }], meta.now, "base")[0]!.body;
+  assert.match(body, /### Fixed in this run\n\n- `acme\/a`, 1: high `GHSA-a` /);
+  assert.match(body, /### No longer reported in this run, which is no proof of a repair\n\n- `acme\/a`, 1: high `BF-CODE-X` `a\.js`\n/);
+});
+
+test("a package whose entry downloads something else stays open", () => {
+  const pkg: PackageRef = { ecosystem: "npm", name: "a", version: "1.0.0", manifest: "package-lock.json" };
+  const dep = finding("1", "high", { kind: "dependency", source: "bf-sca", ruleId: "GHSA-a", location: undefined, package: pkg } as Partial<Finding>);
+  const wrong = finding("2", "high", { kind: "dependency", source: "bf-sca", ruleId: "BF-SCA-WRONG-DOWNLOAD", package: { ...pkg, version: "1.0.1" } });
+  assert.equal(runs(scan([dep]), scan([wrong], { packages: [{ ...pkg, version: "1.0.1" }] })).last.findings["1"]!.state, "unconfirmed");
 });
 
 test("a scanner that finishes for the first time brings old findings: one line, not one each", () => {
@@ -140,6 +168,8 @@ test("a ledger with a wrong or missing field is not one", () => {
   for (const k of Object.keys(good)) assert.equal(read((l) => void (l[k] = 7)), null, k);
   assert.equal(read((_, row) => void (row["package"] = "x")), null);
   assert.equal(read((l) => void (l["failing"] = { runs: 1 })), null);
+  assert.ok(read((_, row) => void (row["unproven"] = true)));
+  assert.equal(read((_, row) => void (row["unproven"] = "yes")), null);
 });
 
 test("a standing gap is told once, and does not hide a new one", () => {

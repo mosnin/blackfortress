@@ -43,19 +43,20 @@ Before changing anything, write three lines for yourself: what this software pro
    `bf verify --baseline .blackfortress/baseline.json --pin <resultSha256> --run-commands`
    Add `--target <fingerprint>` (repeatable) to verify one plan item. MCP: `verify_fix`.
    The verdict must be `verified`. It means: every target fingerprint is gone (not suppressed, not excluded, not hidden), no new finding at or above `failOn`, coverage is not worse, no protected test was deleted, and the policy's `verify.commands` passed.
+   Each target has an `outcome`. `fixed` is shown by the lockfile. `no-longer-reported` is what repaired code, configuration and secrets get: it passes, but the scanner matches lines and proves nothing. Read your own change again, and report it in those words, never as "fixed".
    - `rejected`: read the reasons, undo or redo the fix. Do not argue with the check.
-   - `hold`: the evidence is incomplete (coverage dropped, a command timed out). Resolve it; do not report success.
+   - `hold`: the evidence is incomplete (coverage dropped, a command timed out, or the reported line still stands although the report ended). Resolve it; do not report success.
 6. **Hand off.** Report, per plan item: what changed, the verdict, the evidence path (`.blackfortress/evidence/N.json`) and the evidence sha256 it printed. A reviewer pins that hash. For secrets, state plainly that a person must rotate the credential and check its access logs.
 
 ## Exit codes
 
-- `0`: pass or verified; for `bf fix`, everything selected is fixed and verified.
+- `0`: pass or verified; for `bf fix`, everything selected is fixed or no longer reported, and verified.
 - `1`: fail, hold, rejected, or `bf fix` left something unfixed. `hold` exits 1 unless `--allow-partial` is given, and you should not pass that flag on your own.
 - `2`: invalid input or policy (bad path, malformed `.blackfortress.json`, unreadable baseline).
 
 ## Routine checks
 
-`bf routine` scans, compares with the previous entry in `.blackfortress/history/`, and writes `.blackfortress/routine.md` with new, fixed and regressed findings plus newly published advisories on packages that did not change. It records start and finish times and git HEAD. Read `routine.md` at the start of a session on a repository that has one, and start with regressions.
+`bf routine` scans, compares with the previous entry in `.blackfortress/history/`, and writes `.blackfortress/routine.md` with new, fixed, no longer reported and regressed findings plus newly published advisories on packages that did not change. It records start and finish times and git HEAD. Read `routine.md` at the start of a session on a repository that has one, and start with regressions.
 
 ## Guard rails you may see
 

@@ -169,7 +169,9 @@ test("an accepted finding is not told but counted, and an excluded one is not fi
   repo.push({ ".blackfortress.json": "{}", "src/a.js": eval1 + "//".padEnd(2.5 * 1024 * 1024, "x") });
   assert.equal((await go()).repos[0]!.fixed, 0);
   repo.push({ "src/a.js": null });
-  assert.ok((await go()).repos[0]!.fixed >= 1);
+  r = await go();
+  assert.equal(r.repos[0]!.fixed, 0, "nothing shows what a deleted file was replaced with");
+  assert.ok(r.repos[0]!.noLongerReported! >= 1);
 });
 
 test("two runs push at the same moment: one tells, the other stops without a word", async () => {
@@ -499,7 +501,7 @@ test("a repository without any lockfile left has no open dependency findings lef
   assert.equal((await go()).repos[0]!.fixed, 0, "package.json still installs something");
   repo.push({ "package.json": null, "README.md": "x" });
   const r = await go();
-  assert.deepEqual([r.repos[0]!.fixed, r.repos[0]!.open!["high"]], [1, 0]);
+  assert.deepEqual([r.repos[0]!.fixed, r.repos[0]!.noLongerReported, r.repos[0]!.open!["high"]], [0, 1, 0]);
 });
 
 test("a line padded past the length limit fixes nothing", async () => {
@@ -518,7 +520,7 @@ test("a line padded past the length limit fixes nothing", async () => {
   // A long line without anything a rule looks for hides nothing.
   repo.push({ "src/a.js": `const icon = "${"M10 20".repeat(300)}";\n`, "src/conf.js": `const icon = "${"M10 20".repeat(300)}";\n` });
   r = await go();
-  assert.equal(r.repos[0]!.fixed, 2);
+  assert.deepEqual([r.repos[0]!.fixed, r.repos[0]!.noLongerReported], [0, 2]);
 });
 
 test("an advisory outage on the first run does not turn every old finding into news", async () => {

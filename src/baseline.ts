@@ -10,7 +10,7 @@ import type { Finding, ScanResult } from "./model.js";
 export interface ScanDiff {
   /** In `after` only, and not previously recorded as fixed. */
   added: Finding[];
-  /** In `before` only. */
+  /** In `before` only. Whether that means fixed is for harness/gone.ts to say. */
   fixed: Finding[];
   /** In both (the `after` copy). */
   unchanged: Finding[];

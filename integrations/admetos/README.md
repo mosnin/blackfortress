@@ -34,7 +34,7 @@ Events published (all ids, hashes, enums and counts; never a title, snippet, adv
 |---|---|
 | `com.admetos.blackfortress.scan.completed` | A scan of one repository at one commit finished. Carries the verdict, coverage and counts by severity. |
 | `com.admetos.blackfortress.finding.opened` | A finding is active that was not active in the previous scan. |
-| `com.admetos.blackfortress.finding.resolved` | A full-coverage scan no longer shows it (`fixed`), or a person accepted the risk with an expiry (`accepted`). A partial scan never resolves a finding. |
+| `com.admetos.blackfortress.finding.resolved` | The lockfile has the package in a version that is not reported (`fixed`), a full-coverage scan no longer shows it, which is no proof of a repair (`no-longer-reported`), or a person accepted the risk with an expiry (`accepted`). A partial scan never resolves a finding. |
 | `com.admetos.blackfortress.fix.proposed` | A fix pull request is open and a re-scan of its branch no longer shows the finding. |
 
 Events received: `com.admetos.connections.github.push`, `com.admetos.connections.github_pull_request.changed` and `com.admetos.connections.github_workflow_run.completed`.

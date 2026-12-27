@@ -10,7 +10,7 @@ import { lexLines, type LexedLine } from "../rules/lexer.js";
 import { pathConfidenceFactor, roundConfidence } from "../rules/paths.js";
 import { inlineSuppression } from "../rules/suppress.js";
 import { detectLanguage, type SastLanguage } from "./language.js";
-import type { Adjustment, CodeRule } from "./rule.js";
+import type { Adjustment, CodeRule, MatchContext } from "./rule.js";
 import { CODE_RULES } from "./rules.js";
 
 export const SAST_SOURCE = "bf-sast";
@@ -72,6 +72,8 @@ export function scanCodeAs(path: string, text: string, lang: SastLanguage, rules
 
 interface RuleMatch {
   index: number;
+  /** How many of the following lines it takes to report it. */
+  more: number;
   adjustment: Adjustment;
 }
 
@@ -87,16 +89,22 @@ function evaluate(rule: CodeRule, lines: readonly LexedLine[], i: number, path: 
   }
   const rank = (a: Adjustment): number => SEVERITY_ORDER[a.severity ?? rule.severity];
   let best: RuleMatch | null = null;
+  /** What the rule sees of a match with `more` of the following lines, or null when it does not report that. */
+  const seen = (index: number, more: number): MatchContext | null => {
+    const tail = tailFrom(lines, i, index, more);
+    if (rule.requires && !rule.requires.every((re) => re.test(tail))) return null;
+    if (rule.excludes && rule.excludes.some((re) => re.test(tail))) return null;
+    const ctx = { tail, text, path, around: rule.adjust ? aroundLine(lines, i) : "" };
+    return rule.excludeWhen?.(ctx) ? null : ctx;
+  };
   for (const m of line.code.matchAll(rule.trigger)) {
     if (line.inString[m.index] === 1) continue;
-    const tail = tailFrom(lines, i, m.index, rule.continuation ?? 0);
-    if (rule.requires && !rule.requires.every((re) => re.test(tail))) continue;
-    if (rule.excludes && rule.excludes.some((re) => re.test(tail))) continue;
-    const ctx = { tail, text, path, around: rule.adjust ? aroundLine(lines, i) : "" };
-    if (rule.excludeWhen?.(ctx)) continue;
+    const ctx = seen(m.index, rule.continuation ?? 0);
+    if (ctx === null) continue;
     const adjustment = rule.adjust?.(ctx) ?? {};
-    if (best === null || rank(adjustment) > rank(best.adjustment)) best = { index: m.index, adjustment };
+    if (best === null || rank(adjustment) > rank(best.adjustment)) best = { index: m.index, more: 0, adjustment };
   }
+  if (best !== null) while (best.more < (rule.continuation ?? 0) && seen(best.index, best.more) === null) best.more++;
   return best;
 }
 
@@ -126,7 +134,7 @@ function toFinding(rule: CodeRule, path: string, line: LexedLine, index: number,
     location: {
       path,
       startLine: index + 1,
-      endLine: index + 1,
+      endLine: index + 1 + m.more,
       startColumn: m.index + 1,
       snippet: matched.length > SNIPPET_MAX ? matched.slice(0, SNIPPET_MAX) + "..." : matched,
     },

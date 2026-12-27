@@ -17,7 +17,7 @@ node dist/cli.js scan /path/to/repo                    # JSON result, exit code 
 node dist/cli.js scan /path/to/repo --format markdown  # human summary
 node dist/cli.js fix-plan /path/to/repo                # grouped fix plans for the last scan
 node dist/cli.js fix /path/to/repo --dry-run           # what npm and pnpm fixes would change
-node dist/cli.js verify /path/to/repo --pin <resultSha256> --run-commands  # prove a fix
+node dist/cli.js verify /path/to/repo --pin <resultSha256> --run-commands  # check a fix
 ```
 
 `npm link` (or `npm install -g .`) in the checkout puts the command on your PATH as `bf`. `bf help` lists every command and option. The examples below use `bf`.
@@ -31,7 +31,7 @@ bf fix --group lockfile           # all updates that hold up, on one branch per 
 bf fix --package lodash --open-pr # push that branch and open a draft pull request
 ```
 
-`bf fix` works from the last commit in a temporary work tree. Your checkout is not touched, no repository code runs, and nothing is pushed without `--open-pr`. By default tests do not run, so `fixed` means the advisories are gone, not that the software still works. See [docs/FIX.md](docs/FIX.md).
+`bf fix` works from the last commit in a temporary work tree. Your checkout is not touched, no repository code runs, and nothing is pushed without `--open-pr`. By default tests do not run, so `fixed` means the lockfile has versions that are not reported, not that the software still works. See [docs/FIX.md](docs/FIX.md).
 
 ### Give your coding agent the harness
 
@@ -102,7 +102,7 @@ To compare it with osv-scanner and gitleaks on your own repositories, run `npm r
 | `hold` | No failing finding, but a scanner failed or ran partially. A clean result from an incomplete scan proves nothing. | 1 (0 with `--allow-partial`) |
 | invalid input or policy | Bad path, malformed `.blackfortress.json`, unreadable baseline. | 2 |
 
-`bf verify` adds its own verdicts: `verified` (exit 0), `rejected` and `hold` (exit 1).
+`bf verify` adds its own verdicts: `verified` (exit 0), `rejected` and `hold` (exit 1). A verified dependency update is `fixed`; a repair in code, configuration or of a secret is `no-longer-reported`, which is no proof.
 
 ## Policy file
 

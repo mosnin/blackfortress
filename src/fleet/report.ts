@@ -36,8 +36,10 @@ export interface RepoStatus {
   ledger: RepoLedger | null;
   /** Why this run did not scan it. */
   problem: string | null;
-  /** Fingerprints this run proved gone. */
+  /** Fingerprints this run showed to be fixed. */
   fixed?: readonly string[];
+  /** Fingerprints this run does not report any more, without a proof. */
+  noLongerReported?: readonly string[];
 }
 
 export interface Digest {
@@ -141,15 +143,18 @@ function perRepo(list: readonly Alert[]): string[] {
  */
 export function makeDigests(alerts: readonly Alert[], newUnlisted: readonly string[], repos: readonly RepoStatus[], now: string, base: string): Digest[] {
   if (alerts.length === 0 && newUnlisted.length === 0) return [];
-  const gone = repos.flatMap((r) => {
-    const rows = (r.fixed ?? []).map((fp) => [fp, r.ledger!.findings[fp]!] as const).filter(([, f]) => !f.suppressed);
-    return rows.length > 0 ? [{ repo: r.repo, list: sortFindings(rows.map(([fp, f]) => toFinding(fp, f))) }] : [];
-  });
+  const gone = (which: "fixed" | "noLongerReported"): string[] =>
+    repos.flatMap((r) => {
+      const rows = (r[which] ?? []).map((fp) => [fp, r.ledger!.findings[fp]!] as const).filter(([, f]) => !f.suppressed);
+      const list = sortFindings(rows.map(([fp, f]) => toFinding(fp, f)));
+      return list.length > 0 ? [`- ${code(r.repo)}, ${list.length}: ${joined(list.map((f) => `${f.severity} ${code(f.ruleId, 100)} ${code(where(f))}`))}`] : [];
+    });
   const sections: [string, string[]][] = [
     ["Findings", findingLines(alerts)],
     ["First scan", perRepo(alerts.filter((a) => a.why === "first scan"))],
     ["Not fully scanned", perRepo(alerts.filter((a) => a.why === "not fully scanned"))],
-    ["Fixed in this run", gone.map((g) => `- ${code(g.repo)}, ${g.list.length}: ${joined(g.list.map((f) => `${f.severity} ${code(f.ruleId, 100)} ${code(where(f))}`))}`)],
+    ["Fixed in this run", gone("fixed")],
+    ["No longer reported in this run, which is no proof of a repair", gone("noLongerReported")],
     ["Not scanned in this run", repos.filter((r) => r.problem !== null).map((r) => `- ${code(r.repo)}, last successful scan ${lastSeen(r.ledger)}: ${code(r.problem!, 300)}`)],
     ["Not in fleet.json", newUnlisted.length > 0 ? [`The token can see ${joined(newUnlisted.map((s) => code(s)))}. Add them to \`repos\` or to \`notWatched\`.${newUnlisted.length > MAX_NAMES ? " `RISKS.md` lists all of them." : ""}`] : []],
   ];

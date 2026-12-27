@@ -6,6 +6,8 @@
 // really ran; start and finish times and git HEAD are recorded, never
 // inferred. A finding that disappears from a scan whose owning scanner did
 // not run fully, or did not read all of its file, is unconfirmed, not fixed.
+// So is one whose line still stands. What the scan cannot prove is called "no
+// longer reported"; see gone.ts.
 
 import { existsSync, readdirSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -16,11 +18,14 @@ import { catalogText } from "../report/util.js";
 import { isAdvisory } from "../sca/download.js";
 import { runScan } from "../scan.js";
 import type { RoutineFindingRef, RoutineOptions, RoutineReport, RoutineVersionChange } from "./types.js";
+import { judgeGone } from "./gone.js";
+import { standingLines } from "./oldline.js";
 import { canonicalJsonLine, documentHashValid, errorMessage, findingPath, findingRef, gitHead, leftOut, mdCell, readJson, sealDocument, settled, writeFileAtomic } from "./util.js";
 
 export const ROUTINE_SCHEMA = "blackfortress.routine.v1" as const;
 export const HISTORY_DIR = join(".blackfortress", "history");
 export const ROUTINE_MD = join(".blackfortress", "routine.md");
+const COMMIT = /^[0-9a-f]{40,64}$/;
 const ENTRY_RE = /^(\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}(?:-\d{3})?Z)-([0-9a-f]{8})(?:\.(\d+))?\.json$/;
 
 export interface HistoryEntry {
@@ -29,13 +34,15 @@ export interface HistoryEntry {
   finishedAt: string;
   git: { head: string | null };
   previous: string | null;
-  diff: { added: RoutineFindingRef[]; fixed: RoutineFindingRef[]; regressed: RoutineFindingRef[]; unconfirmed: RoutineFindingRef[]; newAdvisories: RoutineFindingRef[]; versionChanges: RoutineVersionChange[]; unchanged: number };
-  /** Fingerprints recorded as fixed and not seen since; a reappearance is a regression. */
+  diff: { added: RoutineFindingRef[]; fixed: RoutineFindingRef[]; noLongerReported?: RoutineFindingRef[]; regressed: RoutineFindingRef[]; unconfirmed: RoutineFindingRef[]; newAdvisories: RoutineFindingRef[]; versionChanges: RoutineVersionChange[]; unchanged: number };
+  /** Fingerprints recorded as fixed or no longer reported and not seen since; a reappearance is a regression. */
   fixedHistory: string[];
   /** Findings of earlier runs that are gone but unconfirmed: still open until a run that covers them says otherwise. */
   carried?: Finding[];
   /** For carried findings: what of their file no scanner took in full when they were last seen. */
   carriedLeftOut?: Record<string, string>;
+  /** For carried findings: the commit at which they were last seen. */
+  carriedFrom?: Record<string, string>;
   scan: ScanResult;
   sha256: string;
 }
@@ -117,13 +124,17 @@ export async function runRoutine(opts: RoutineOptions): Promise<RoutineReport> {
 
   let added: Finding[] = scan.findings;
   let fixed: Finding[] = [];
+  let noLongerReported: Finding[] = [];
   let unconfirmed: Finding[] = [];
   let regressed: Finding[] = [];
   let unchanged = 0;
   let advisories: Finding[] = [];
   let versionChanges: RoutineVersionChange[] = [];
+  const seenLast = new Set(prev?.entry.scan.findings.map((f) => f.fingerprint));
+  /** The commit an earlier finding was last seen at. */
+  const seenAt = (f: Finding): string | null => (seenLast.has(f.fingerprint) ? prev!.entry.git.head : (prev!.entry.carriedFrom?.[f.fingerprint] ?? null));
   /** What the file of an earlier finding had left out when the finding was last seen. */
-  const leftOutBefore = (f: Finding): string | null | undefined => (prev!.entry.scan.findings.some((x) => x.fingerprint === f.fingerprint) ? leftOut(f.kind, findingPath(f), prev!.entry.scan.coverage) : prev!.entry.carriedLeftOut?.[f.fingerprint]);
+  const leftOutBefore = (f: Finding): string | null | undefined => (seenLast.has(f.fingerprint) ? leftOut(f.kind, findingPath(f), prev!.entry.scan.coverage) : prev!.entry.carriedLeftOut?.[f.fingerprint]);
   if (before) {
     const diff = compareScans(before, scan, history);
     added = diff.added;
@@ -133,8 +144,12 @@ export async function runRoutine(opts: RoutineOptions): Promise<RoutineReport> {
       const p = findingPath(f);
       return settled(f.kind, p, scan.coverage, { gone: p !== undefined && !existsSync(join(root, p)), before: leftOutBefore(f) });
     };
-    fixed = diff.fixed.filter(isSettled);
-    unconfirmed = diff.fixed.filter((f) => !fixed.includes(f));
+    const examined = diff.fixed.filter(isSettled);
+    const standing = new Map([...new Set(examined.map(seenAt))].flatMap((commit) => [...standingLines(root, commit !== null && COMMIT.test(commit) ? commit : null, examined.filter((f) => seenAt(f) === commit), false)]));
+    const outcome = new Map(examined.map((f) => [f, judgeGone(f, scan, standing.get(f.fingerprint)).outcome]));
+    fixed = examined.filter((f) => outcome.get(f) === "fixed");
+    noLongerReported = examined.filter((f) => outcome.get(f) === "no-longer-reported");
+    unconfirmed = diff.fixed.filter((f) => !fixed.includes(f) && !noLongerReported.includes(f));
     const changes = new Map(diff.versionChanges.map((c) => [c.fingerprint, c]));
     versionChanges = sortFindings(scan.findings.filter((f) => changes.has(f.fingerprint))).map((f) => {
       const c = changes.get(f.fingerprint)!;
@@ -145,21 +160,23 @@ export async function runRoutine(opts: RoutineOptions): Promise<RoutineReport> {
     notes.push("no previous history entry: every finding is reported as added");
   }
   const present = new Set(scan.findings.map((f) => f.fingerprint));
-  for (const f of fixed) history.add(f.fingerprint);
+  for (const f of [...fixed, ...noLongerReported]) history.add(f.fingerprint);
   const fixedHistory = [...history].filter((fp) => !present.has(fp)).sort();
 
   const refs = (list: readonly Finding[]): RoutineFindingRef[] => sortFindings([...list]).map(findingRef);
   const carriedLeftOut = Object.fromEntries(unconfirmed.flatMap((f) => (typeof leftOutBefore(f) === "string" ? [[f.fingerprint, leftOutBefore(f) as string]] : [])));
+  const carriedFrom = Object.fromEntries(unconfirmed.flatMap((f) => (seenAt(f) === null ? [] : [[f.fingerprint, seenAt(f)!]])));
   const entry = sealDocument<HistoryEntry>({
     schema: ROUTINE_SCHEMA,
     startedAt,
     finishedAt,
     git: { head },
     previous: prev?.name ?? null,
-    diff: { added: refs(added), fixed: refs(fixed), regressed: refs(regressed), unconfirmed: refs(unconfirmed), newAdvisories: refs(advisories), versionChanges, unchanged },
+    diff: { added: refs(added), fixed: refs(fixed), noLongerReported: refs(noLongerReported), regressed: refs(regressed), unconfirmed: refs(unconfirmed), newAdvisories: refs(advisories), versionChanges, unchanged },
     fixedHistory,
     ...(unconfirmed.length > 0 ? { carried: unconfirmed } : {}),
     ...(Object.keys(carriedLeftOut).length > 0 ? { carriedLeftOut } : {}),
+    ...(Object.keys(carriedFrom).length > 0 ? { carriedFrom } : {}),
     scan,
     sha256: "",
   });
@@ -179,6 +196,7 @@ export async function runRoutine(opts: RoutineOptions): Promise<RoutineReport> {
     previousEntry: prev?.name ?? null,
     added: entry.diff.added,
     fixed: entry.diff.fixed,
+    noLongerReported: refs(noLongerReported),
     regressed: entry.diff.regressed,
     unconfirmed: entry.diff.unconfirmed,
     newAdvisories: entry.diff.newAdvisories,
@@ -226,7 +244,8 @@ export function routineMarkdown(r: RoutineReport, entryName: string): string {
     lines.push("");
   }
   section(lines, "Fixed", r.fixed);
-  section(lines, "Gone but unconfirmed (the scanner did not run fully, or did not read all of the file)", r.unconfirmed);
+  section(lines, "No longer reported, which is no proof of a repair", r.noLongerReported ?? []);
+  section(lines, "Gone but unconfirmed (the scanner did not run fully, did not read all of the file, or the reported line still stands)", r.unconfirmed);
   if (r.notes.length > 0) {
     lines.push("## Notes", "");
     for (const n of r.notes) lines.push(`- ${mdCell(n, 400)}`);

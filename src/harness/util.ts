@@ -59,7 +59,8 @@ export function leftOut(kind: string, path: string | undefined, coverage: readon
 }
 
 /**
- * Whether a scan proves that a finding it does not report is gone. The scanner
+ * Whether a scan examined the place of a finding it does not report, so that
+ * something can be said about it; judgeGone() in gone.ts says what. The scanner
  * has to have run in full, and has to have read all of the file, or have left
  * out the same part as when the finding was last seen (`before`, from
  * leftOut). For a file that no longer exists, set `gone`.

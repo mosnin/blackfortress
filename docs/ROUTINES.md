@@ -1,6 +1,6 @@
 # Routine runs
 
-A routine run is a scheduled scan that remembers the previous one. It answers: what is new since last time, what got fixed, what came back, and which packages we did not touch now have a newly published advisory.
+A routine run is a scheduled scan that remembers the previous one. It answers: what is new since last time, what got fixed or is no longer reported, what came back, and which packages we did not touch now have a newly published advisory.
 
 ```sh
 bf routine .            # live advisory data
@@ -16,10 +16,11 @@ This is for one repository, with the history inside it. To watch many repositori
 3. Records `finishedAt`.
 4. Loads the newest valid entry in `.blackfortress/history/`. An entry that fails its self-hash check, or is not a `blackfortress.routine.v1` document, is skipped with a note. It is never trusted.
 5. Compares by fingerprint:
-   - **added**: not in the previous scan and not previously recorded as fixed.
-   - **regressed**: recorded as fixed by an earlier run, and back now.
-   - **fixed**: gone, and the scanner that finds that kind of finding ran fully this time.
-   - **unconfirmed**: gone, but its scanner was partial, failed or skipped, or did not take all of the file in (a lockfile left unread although an ignore accepts that, or a line too long for the rules). Such a scan never resolves a finding. When no lockfile is left at all, dependency findings whose lockfile was deleted are fixed. It stays open and is reported again on each run until a full one finds it (then it counts as known, not new) or does not (then it is fixed).
+   - **added**: not in the previous scan and not previously recorded as fixed or no longer reported.
+   - **regressed**: recorded as one of the two by an earlier run, and back now.
+   - **fixed**: gone, and shown to be: the lockfile was read and has the package in a version that is not reported.
+   - **no longer reported**: gone from a scan that did look, which is no proof of a repair. Findings in code, configuration and secrets end this way, and packages that left the lockfile. [HARNESS.md](HARNESS.md#fixed-and-no-longer-reported) has the rule.
+   - **unconfirmed**: gone, but the reported line still stands in a file that changed since the finding was last seen, or its scanner was partial, failed or skipped, or did not take all of the file in (a lockfile left unread although an ignore accepts that, or a line too long for the rules). Such a scan never resolves a finding. When no lockfile is left at all, dependency findings whose lockfile was deleted are no longer reported. An unconfirmed finding stays open and is reported again on each run until a full one finds it (then it counts as known, not new) or does not and the line is gone (then it is fixed or no longer reported).
    - **newly published advisories**: added dependency findings on a package whose manifest, name and version were already present in the previous scan. The code did not change; the advisory database did.
    - **version changes**: known findings that cover other installed versions than before. The fingerprint is the same, so they are not "added".
 6. Writes `.blackfortress/history/<timestamp>-<resultSha8>.json` and `.blackfortress/routine.md`.
@@ -42,7 +43,7 @@ The scan stored in the entry has `Finding.status` set (`new`, `existing`, `regre
   "startedAt": "...", "finishedAt": "...",
   "git": { "head": "<sha or null>" },
   "previous": "<previous entry file name or null>",
-  "diff": { "added": [...], "fixed": [...], "regressed": [...], "unconfirmed": [...], "newAdvisories": [...], "versionChanges": [...], "unchanged": 12 },
+  "diff": { "added": [...], "fixed": [...], "noLongerReported": [...], "regressed": [...], "unconfirmed": [...], "newAdvisories": [...], "versionChanges": [...], "unchanged": 12 },
   "fixedHistory": ["bf1:..."],
   "scan": { ...blackfortress.scan.v1 },
   "sha256": "<self hash>"
@@ -51,9 +52,11 @@ The scan stored in the entry has `Finding.status` set (`new`, `existing`, `regre
 
 Each diff item is `{ fingerprint, ruleId, kind, severity, path?, package?, exploited? }`, in the order of [ARCHITECTURE.md](ARCHITECTURE.md#order-of-findings). The file is canonical JSON; `sha256` is the sha256 of the canonical JSON with `sha256` set to `""`.
 
-An entry with unconfirmed findings also has `carried`: those findings in full, so the next run can compare with them. `carriedLeftOut` stands for what was left out of their files when they were last seen.
+An entry with unconfirmed findings also has `carried`: those findings in full, so the next run can compare with them. `carriedLeftOut` stands for what was left out of their files when they were last seen, and `carriedFrom` is the commit they were last seen at.
 
-`fixedHistory` carries forward every fingerprint recorded as fixed and not seen since, so a reappearance months later is still a regression.
+Which files changed is read from git. When the commit of the earlier run is not there, as in a shallow clone, only the file of the finding is looked at, whether it changed or not. Fetch the whole history (`fetch-depth: 0` in GitHub Actions). `diff.noLongerReported` is missing in entries of earlier versions, which counted those findings as fixed.
+
+`fixedHistory` carries forward every fingerprint recorded as fixed or no longer reported and not seen since, so a reappearance months later is still a regression.
 
 ## In GitHub Actions
 

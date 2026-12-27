@@ -286,7 +286,7 @@ function checkResource(r: HclBlock, rtype: string, id: string, hits: Hit[]): voi
   }
   if (/^aws_iam_(policy|role_policy|user_policy|group_policy)$/.test(rtype)) {
     const pol = attr(r, "policy");
-    if (pol && hasWildcardStatement(pol.value)) hits.push({ rule: TF_RULES.iamWildcard, line: pol.line, snippet: "Action \"*\" on Resource \"*\"", matched: id });
+    if (pol && hasWildcardStatement(pol.value)) hits.push({ rule: TF_RULES.iamWildcard, line: pol.line, anchor: true, snippet: "Action \"*\" on Resource \"*\"", matched: id });
   }
   if (/^google_storage_bucket_(iam_member|iam_binding|iam_policy|acl|access_control)$/.test(rtype)) {
     const m = /\ball(Authenticated)?Users\b/.exec(r.body);
@@ -336,7 +336,7 @@ function checkIngressAttr(a: HclAttr, id: string, hits: Hit[]): void {
     const from = Number(/from_port\s*=\s*"?(-?\d+)/.exec(obj)?.[1] ?? NaN);
     const to = Number(/to_port\s*=\s*"?(-?\d+)/.exec(obj)?.[1] ?? NaN);
     const protocol = /protocol\s*=\s*"([^"]*)"/.exec(obj)?.[1];
-    if (portRangeIsSensitive(from, to, protocol)) hits.push({ rule: TF_RULES.openIngress, line: a.line, snippet: "ingress open to 0.0.0.0/0", matched: `${id}:${from}-${to}:${protocol ?? ""}` });
+    if (portRangeIsSensitive(from, to, protocol)) hits.push({ rule: TF_RULES.openIngress, line: a.line, anchor: true, snippet: "ingress open to 0.0.0.0/0", matched: `${id}:${from}-${to}:${protocol ?? ""}` });
   }
 }
 

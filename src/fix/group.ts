@@ -12,6 +12,7 @@
 
 import { join, relative, sep } from "node:path";
 import { compareScans } from "../baseline.js";
+import { judgeGone } from "../harness/gone.js";
 import { BELOW_THRESHOLD, describeFinding, verifyFix } from "../harness/verify.js";
 import { sha256 } from "../hash.js";
 import { severityAtLeast, SEVERITY_ORDER, type ScanResult } from "../model.js";
@@ -25,7 +26,7 @@ import { movedTo, type LockModel } from "./lock.js";
 import { ManifestError } from "./manifests.js";
 import { checkTree, commitTree, dependencyScan, findEarlier, inPrefix, installAll, installedMalware, installedVersions, managerOf, MOVED_DOWN, NO_COMMANDS, openProject, refused, remainingVersions, staleLocks, stopped, takeBranch, unreachable, takeEarlier, versionProblems, type AddTree, type Checked, type Project, type Run } from "./project.js";
 import { advisoryRefs, askedFor, compareGroups, lockBranch, maxSeverity, movesOf, selectGroups, type Group, type LockBranch, type Target } from "./select.js";
-import type { FixGroupResult, FixMember, FixStatus, ManifestEdit } from "./types.js";
+import { cleared, type FixGroupResult, type FixMember, type FixStatus, type ManifestEdit } from "./types.js";
 
 /** After this many failed attempts at several packages together, each one goes alone. */
 const MAX_JOINT_FAILURES = 4;
@@ -200,7 +201,7 @@ export async function fixLockfile(run: Run, g: LockfileGroup, result: FixGroupRe
     const digest = (): string => sha256(report.filesChanged.map((f) => sha256(project.files.read(f) ?? "")).join("\n"));
     const sealed = digest();
     let members = stack.members(scan);
-    const gone = members.filter((m) => m.status === "fixed").flatMap((m) => m.advisories.map((a) => a.fingerprint));
+    const gone = members.filter(cleared).flatMap((m) => m.advisories.map((a) => a.fingerprint));
     const malware = installedMalware(scan);
     const v = await verifyFix({
       root: join(tree, run.prefix),
@@ -225,15 +226,15 @@ export async function fixLockfile(run: Run, g: LockfileGroup, result: FixGroupRe
     result.notes = clean(result.notes);
 
     const failed = [...report.problems.map((p) => p.text), ...(v.verdict === "rejected" ? v.reasons : []), ...(digest() === sealed ? [] : ["the verify commands changed the files being verified"])];
-    const drop = (status: "rejected" | "skipped", why: string): FixMember[] => members.map((m) => (m.status === "fixed" ? { ...m, status, reasons: [why] } : m));
+    const drop = (status: "rejected" | "skipped", why: string): FixMember[] => members.map((m) => (cleared(m) ? { ...m, status, reasons: [why] } : m));
     if (failed.length > 0) {
       return { ...result, status: "rejected", reasons: clean([...failed, "nothing of this group was kept; without --group each package is tried on its own"]), members: drop("rejected", "the packages passed one by one, but the finished tree did not; see the reasons of the group") };
     }
 
     members = stack.members(v.after);
-    if (v.verdict === "hold") members = members.map((m) => (m.status === "fixed" ? { ...m, status: "proposed-unverified", reasons: ["the final verification was incomplete; see the reasons of the group"] } : m));
+    if (v.verdict === "hold") members = members.map((m) => (cleared(m) ? { ...m, status: "proposed-unverified", reasons: ["the final verification was incomplete; see the reasons of the group"] } : m));
     result.members = members;
-    const done = members.filter((m) => m.status === "fixed" || m.status === "proposed-unverified");
+    const done = members.filter((m) => cleared(m) || m.status === "proposed-unverified");
     result.severity = done.reduce((a, m) => (SEVERITY_ORDER[m.severity] > SEVERITY_ORDER[a] ? m.severity : a), done[0]!.severity);
     result.advisories = done.flatMap((m) => m.advisories);
     result.moves = done.flatMap((m) => m.moves);
@@ -243,7 +244,7 @@ export async function fixLockfile(run: Run, g: LockfileGroup, result: FixGroupRe
     if (taken !== null) return { ...result, status: taken.status, reasons: [taken.reason], reasonCode: taken.code, members: drop(taken.status, taken.reason) };
     if (v.verdict !== "verified") return { ...result, status: "proposed-unverified", reasons: clean(v.reasons) };
 
-    const ok: FixGroupResult = { ...result, status: "fixed", reasons: [] };
+    const ok: FixGroupResult = { ...result, status: members.some((m) => m.status === "fixed") ? "fixed" : "no-longer-reported", reasons: [] };
     if (run.publisher) await openPullRequest(run, ok, branch, asked);
     return ok;
   } catch (e) {
@@ -359,7 +360,7 @@ class Stack {
         out.push(memberOf(g, "skipped", [g.skip!], { reasonCode: "malicious", notes, versionsAfter }));
         continue;
       }
-      if (gone.length > 0) out.push(moved(memberOf({ ...g, findings: gone }, "fixed", [], { versionsAfter, notes: updated.has(g.package) ? [] : ["Not updated itself: the updates of other packages removed or replaced the affected versions."] })));
+      if (gone.length > 0) out.push(moved(memberOf({ ...g, findings: gone }, gone.every((f) => judgeGone(f, scan).outcome === "fixed") ? "fixed" : "no-longer-reported", [], { versionsAfter, notes: updated.has(g.package) ? [] : ["Not updated itself: the updates of other packages removed or replaced the affected versions."] })));
       if (open.length > 0) {
         const why = this.why.get(g.package);
         const tried = why !== undefined && (g.skip === undefined || why.status === "rejected");

@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-`bf verify` rejects a new or renewed ignore that accepts unread files, as it does a new exclude. It holds when a finding is gone only because its lockfile was deleted and the manifest still declares dependencies.
+`bf verify` rejects a new or renewed ignore that accepts unread files, as it does a new exclude. It holds when a finding is gone only because its lockfile was deleted and the manifest still declares dependencies. It also holds when a report ended although the reported line still stands, or although the version is still installed: a formatter, a comment or an apostrophe above a line can end a report while the code stays.
 
 ### Changed verdicts
 
@@ -49,7 +49,9 @@ Manifests and unpinned requirements in test, example, documentation and template
 - `bf fleet run`: scans every repository on a list, keeps the results and a `RISKS.md` in a private state repository, and posts what changed as one issue comment. It only reports. New formats: `blackfortress.fleet-config.v1`, `blackfortress.fleet-repo.v1` and `blackfortress.fleet-digest.v1`. See `docs/FLEET.md`.
 - `bf fix --group lockfile`: every npm or pnpm update that holds up, on one branch and in one draft pull request per lockfile. With `--open-pr` it replaces its own superseded pull request, never one a person changed. See `docs/FIX.md`.
 - `coverage.incompleteFiles`, a new optional field, names files a scanner did not take in full although it ran. `bf verify`, `bf fix` and `bf routine` no longer count a finding as fixed when it vanished from such a file, for example because a lockfile became unreadable under an ignore that accepts that, or because the line was padded past the length limit. They say `unconfirmed`, and `bf verify` holds.
-- The routine report lists findings in the new order, marks exploited ones and says whether the list could be read. It counts dependency findings as fixed when the last lockfile is gone. `bf fix` and `bf fix-plan` say when the list could not be read or is old.
+- The routine report lists findings in the new order, marks exploited ones and says whether the list could be read. It closes dependency findings when the last lockfile is gone. `bf fix` and `bf fix-plan` say when the list could not be read or is old.
+- "Fixed" is only said where it is shown: the lockfile was read, has the package in a version that is not reported, and installs that version. Everything else that a scan does not report any more, all findings in code, configuration and secrets among it, is "no longer reported", which says itself that it is no proof. `bf verify` still passes such a repair when the reported line changed. In the JSON output this is a new value `no-longer-reported` of `targets[].outcome` in `bf verify` and of `status` in `bf fix` (for a package that left the lockfile), and the new optional fields `diff.noLongerReported` in the history of `bf routine`, `noLongerReported` in the report of `bf fleet run` and `unproven` in its ledger. Exit codes do not change. See `docs/HARNESS.md`.
+- Two optional fields of a finding's location say more: `endLine` of a code finding is the last line it takes to report it, and `anchor` marks a line that only names the place, such as the `FROM` of a Dockerfile without `USER`.
 - `coverage.notCompared`, a new optional field, names the packages in a lockfile that come from a git or web address, which no advisory is compared with. They were only counted.
 - `coverage.notRead` in the scan result names the files that were not checked. The summary line of `bf scan` and `bf check` names them too. `bf verify` and `bf fix` confirm a fix although such files exist when none of them changed since the baseline.
 - Format support: bun.lock version 2, yarn berry metadata up to version 10, and pnpm lockfiles that hold two YAML documents. Both documents are read.

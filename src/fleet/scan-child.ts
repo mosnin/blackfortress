@@ -10,19 +10,21 @@ import { lstatSync, readFileSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { discoverFiles, gitTrackedFiles } from "../discover.js";
-import type { ExploitedCatalog, Finding, ScanOptions, ScanResult } from "../model.js";
+import type { ExploitedCatalog, Finding, PackageRef, ScanOptions, ScanResult } from "../model.js";
 import { loadPolicy, POLICY_FILE, PolicyError } from "../policy.js";
 import { runScan } from "../scan.js";
-import { plain } from "./ledger.js";
+import { packageName, plain } from "./ledger.js";
 
 export interface ScanRequest {
   root: string;
   options: Partial<ScanOptions>;
   /** Paths of earlier findings, to tell "fixed" from "no longer looked at". */
   known: string[];
+  /** Names of the packages of earlier findings, to tell what they are installed at now. */
+  packages: string[];
 }
 
-/** What the fleet needs of a scan. Snippets, descriptions and the package list stay behind. */
+/** What the fleet needs of a scan. Snippets, descriptions and most of the package list stay behind. */
 export interface FleetScan {
   verdict: ScanResult["verdict"];
   tool: string;
@@ -38,6 +40,8 @@ export interface FleetScan {
   unexamined: string[];
   /** Of `known`, the paths that are no longer in the repository. */
   gone: string[];
+  /** The packages asked for, in every lockfile that has them. */
+  packages?: PackageRef[];
   /** Whether findings could be checked against the list of exploited vulnerabilities. */
   exploitedCatalog?: ExploitedCatalog["status"];
 }
@@ -80,17 +84,23 @@ export async function scanClone(req: ScanRequest): Promise<ScanAnswer> {
       const kept = new Set(there.map(([, stored]) => stored));
       gone = req.known.filter((p) => !kept.has(p));
     }
+    const asked = new Set(req.packages);
     const scan: FleetScan = {
       verdict: r.verdict,
       tool: r.tool.version,
       resultSha256: r.resultSha256,
-      coverage: r.coverage.map((c) => (c.incompleteFiles ? { ...c, incompleteFiles: c.incompleteFiles.map((f) => ({ ...f, path: plain(f.path) })) } : c)),
+      coverage: r.coverage.map((c) => ({
+        ...c,
+        ...(c.incompleteFiles ? { incompleteFiles: c.incompleteFiles.map((f) => ({ ...f, path: plain(f.path) })) } : {}),
+        ...(c.notCompared ? { notCompared: c.notCompared.map((p) => ({ ...p, path: plain(p.path), name: packageName(p.name) })).filter((p) => asked.has(p.name)) } : {}),
+      })),
       findings: r.findings.map(slim),
       excludes: policy.exclude.length,
       excludedFiles: r.inputs.notScanned?.excluded ?? 0,
       tooLarge: r.inputs.notScanned?.tooLarge ?? 0,
       unexamined,
       gone,
+      packages: r.packages.flatMap((p) => (asked.has(packageName(p.name)) ? [{ ecosystem: p.ecosystem, name: packageName(p.name), version: plain(p.version, 80), manifest: plain(p.manifest) }] : [])),
     };
     const catalog = r.inputs.prioritization?.exploited.status;
     if (catalog !== undefined) scan.exploitedCatalog = catalog;

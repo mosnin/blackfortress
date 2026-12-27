@@ -456,7 +456,8 @@ async function cmdVerify(argv: string[], io: CliIo): Promise<number> {
   const harness = await loadHarness();
   const report = await harness.verifyFix(opts);
   printJson(io, { ...report, after: scanBrief(report.after) });
-  io.stderr.write(`bf: verify ${report.verdict}; evidence ${safeText(report.evidencePath)} sha256 ${report.evidenceSha256}\n`);
+  const gone = report.targets.filter((t) => t.outcome === "no-longer-reported").length;
+  io.stderr.write(`bf: verify ${report.verdict}${gone > 0 ? `; ${gone} of ${report.targets.length} no longer reported, which is no proof of a repair` : ""}; evidence ${safeText(report.evidencePath)} sha256 ${report.evidenceSha256}\n`);
   for (const r of report.reasons) io.stderr.write(`bf:   ${safeText(r)}\n`);
   return report.verdict === "verified" ? 0 : 1;
 }
@@ -482,7 +483,7 @@ async function cmdFix(argv: string[], io: CliIo): Promise<number> {
     quiet: { type: "boolean", short: "q" },
   });
   maxPositionals(p, 1, "fix");
-  const { runFix, newVersions, largeJumps, FixAbortedError } = await import("./fix/index.js");
+  const { cleared, runFix, newVersions, largeJumps, FixAbortedError } = await import("./fix/index.js");
   const controller = new AbortController();
   const opts: Parameters<typeof runFix>[0] = { root: realRoot(resolve(io.cwd, p.positionals[0] ?? ".")), env: io.env, signal: controller.signal };
   const debug = io.env["BF_DEBUG"] === "1";
@@ -533,12 +534,12 @@ async function cmdFix(argv: string[], io: CliIo): Promise<number> {
       for (const n of report.notes) say(n);
       for (const g of report.groups) {
         if (g.members) {
-          const done = g.members.filter((m) => m.status === g.status).length;
-          say(`${g.status}: ${g.package}, ${done} of ${g.members.length} updates${g.branch && !report.dryRun ? ` on ${g.branch}` : ""}${g.status === "fixed" ? (g.testsRun ? "; tests passed" : "; TESTS NOT RUN") : ""}`);
+          const done = g.members.filter((m) => m.status === g.status || (cleared(g) && cleared(m))).length;
+          say(`${g.status}: ${g.package}, ${done} of ${g.members.length} updates${g.branch && !report.dryRun ? ` on ${g.branch}` : ""}${cleared(g) ? (g.testsRun ? "; tests passed" : "; TESTS NOT RUN") : ""}`);
           for (const r of g.reasons) say(`  ${r}`);
           for (const m of g.members) {
-            const to = m.status === "fixed" ? `${[...new Set(m.moves.map((v) => v.from))].join(", ")} to ${newVersions(m) || "removed"}` : [...new Set(m.moves.map((v) => `${v.from}${v.target ? " to " + v.target : ""}`))].join(", ");
-            const jumps = m.status === "fixed" ? largeJumps(m) : [];
+            const to = cleared(m) ? `${[...new Set(m.moves.map((v) => v.from))].join(", ")} to ${newVersions(m) || "removed"}` : [...new Set(m.moves.map((v) => `${v.from}${v.target ? " to " + v.target : ""}`))].join(", ");
+            const jumps = cleared(m) ? largeJumps(m) : [];
             say(`  ${m.status}: ${m.package} ${to}${jumps.length > 0 ? " (large version jump)" : ""}`);
             for (const r of m.reasons) say(`    ${r}`);
           }
@@ -546,8 +547,8 @@ async function cmdFix(argv: string[], io: CliIo): Promise<number> {
           continue;
         }
         const planned = [...new Set(g.moves.map((m) => `${m.from}${m.target ? " to " + m.target : ""}`))].join(", ");
-        const moves = g.status === "fixed" ? `${[...new Set(g.moves.map((m) => m.from))].join(", ")} to ${newVersions(g) || "removed"}` : planned;
-        say(`${g.status}: ${g.package} ${moves}${g.branch && !report.dryRun ? ` on ${g.branch}` : ""}${g.status === "fixed" ? (g.testsRun ? "; tests passed" : "; tests not run") : ""}`);
+        const moves = cleared(g) ? `${[...new Set(g.moves.map((m) => m.from))].join(", ")} to ${newVersions(g) || "removed"}` : planned;
+        say(`${g.status}: ${g.package} ${moves}${g.branch && !report.dryRun ? ` on ${g.branch}` : ""}${cleared(g) ? (g.testsRun ? "; tests passed" : "; tests not run") : ""}`);
         for (const r of g.reasons) say(`  ${r}`);
         sayPullRequest(g);
       }
@@ -718,10 +719,10 @@ Commands:
           --remote NAME (default origin), --base-branch NAME, --repo OWNER/NAME
       --fail-on SEV, --offline, --quiet, -q
                     Exit 0 everything selected is fixed and verified, 1 something is not.
-  verify [path]     Re-scan and prove fixes; writes evidence under .blackfortress/evidence.
+  verify [path]     Re-scan and check fixes; writes evidence under .blackfortress/evidence.
       --baseline FILE (default .blackfortress/last-scan.json), --target FP (repeatable),
       --pin SHA256 (expected baseline resultSha256), --fail-on SEV, --run-commands, --offline
-                    Exit 0 verified, 1 rejected or hold.
+                    Exit 0 verified (fixed, or changed and no longer reported), 1 rejected or hold.
   routine [path]    Scan, compare with history in .blackfortress/history. --fail-on SEV, --offline
   fleet run         Scan every repository in fleet.json of a private state repository, store the
                     result there and post what changed as one issue comment. Reports only.

@@ -78,7 +78,7 @@ const reportPath = join(outDir, `report.${ext}`);
 writeFileSync(reportPath, renderers[format]() + "\n");
 
 if (env.GITHUB_STEP_SUMMARY) {
-  const md = routine ? `${report.toMarkdown(result)}\n\n---\n\nRoutine: ${routine.added.length} new, ${routine.fixed.length} fixed, ${routine.regressed.length} regressed, ${routine.newAdvisories.length} newly published advisories.\n` : report.toMarkdown(result);
+  const md = routine ? `${report.toMarkdown(result)}\n\n---\n\nRoutine: ${routine.added.length} new, ${routine.fixed.length} fixed, ${routine.noLongerReported.length} no longer reported, ${routine.regressed.length} regressed, ${routine.newAdvisories.length} newly published advisories.\n` : report.toMarkdown(result);
   appendFileSync(env.GITHUB_STEP_SUMMARY, md + "\n");
 }
 

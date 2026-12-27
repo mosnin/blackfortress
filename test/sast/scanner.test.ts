@@ -33,3 +33,9 @@ test("code after a comment that ends in a lone carriage return is checked", () =
   assert.ok(at(code).includes(2));
   assert.deepEqual(at(code.replaceAll("\n", "\r")), at(code));
 });
+
+test("a finding names every line it takes to report it, and no more", () => {
+  const lines = (text: string): (number | undefined)[][] => scanCode("a.py", text).filter((f) => f.ruleId === "BF-CODE-PY-SQL-INJECTION").map((f) => [f.location!.startLine, f.location!.endLine]);
+  assert.deepEqual(lines(`cur.execute("SELECT * FROM t WHERE name = '%s'" % name)\nlog(name)\n`), [[1, 1]]);
+  assert.deepEqual(lines(`cur.execute(\n    "SELECT * FROM t WHERE name = '%s'" % name\n)\nlog(name)\n`), [[1, 2]]);
+});

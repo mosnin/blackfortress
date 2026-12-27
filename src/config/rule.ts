@@ -30,6 +30,8 @@ export interface Hit {
   severity?: Severity;
   /** Extra detail appended to the description. */
   detail?: string;
+  /** The line only names the place; see Location.anchor. */
+  anchor?: true;
 }
 
 export function toFinding(path: string, hit: Hit): Finding {
@@ -43,7 +45,7 @@ export function toFinding(path: string, hit: Hit): Finding {
     description: hit.detail ? `${r.description} ${hit.detail}` : r.description,
     severity: hit.severity ?? r.severity,
     confidence: r.confidence ?? 0.9,
-    location: { path, startLine: hit.line, ...(snippet ? { snippet } : {}) },
+    location: { path, startLine: hit.line, ...(snippet ? { snippet } : {}), ...(hit.anchor ? { anchor: true } : {}) },
     fix: { type: "edit", summary: r.remediation, automatable: false },
     source: CONFIG_SOURCE,
   };

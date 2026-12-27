@@ -165,7 +165,7 @@
       "kind": "finding",
       "is": "work",
       "url": "https://blackfortress.invalid/findings/{id}",
-      "description": "One security finding in one repository, open until fixed or accepted."
+      "description": "One security finding in one repository, open until it is fixed, no longer reported or accepted."
     },
     {
       "kind": "scan",

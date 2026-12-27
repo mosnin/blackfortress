@@ -61,8 +61,10 @@ export interface FleetRepoReport {
   verdict?: string;
   open?: Record<string, number>;
   suppressed?: number;
-  /** Findings this run proved gone. */
+  /** Findings this run showed to be fixed: the lockfile has the package in a version that is not reported. */
   fixed: number;
+  /** Findings this run does not report any more, which is no proof of a repair. */
+  noLongerReported?: number;
 }
 
 export interface FleetReport {
@@ -283,7 +285,7 @@ export async function runFleet(opts: FleetOptions): Promise<FleetReport> {
       const problem = step.ledger.failing?.reason ?? null;
       ledgers.push(step.ledger);
       alerts.push(...step.alerts);
-      statuses.push({ repo, ledger: step.ledger, problem, fixed: step.fixed });
+      statuses.push({ repo, ledger: step.ledger, problem, fixed: step.fixed, noLongerReported: step.noLongerReported });
       reports.push(repoReport(repo, step, problem));
       if (problem !== null) log(`${repo} was not scanned: ${problem}`);
     }
@@ -378,7 +380,7 @@ async function deliver(hub: Hub, state: StateRepo, slug: string, report: FleetRe
 
 function repoReport(repo: string, step: Step, problem: string | null): FleetRepoReport {
   const s = step.ledger.lastScan;
-  const out: FleetRepoReport = { repo, scanned: problem === null, lastScan: s?.at ?? null, fixed: step.fixed.length };
+  const out: FleetRepoReport = { repo, scanned: problem === null, lastScan: s?.at ?? null, fixed: step.fixed.length, noLongerReported: step.noLongerReported.length };
   if (problem !== null) out.problem = problem;
   if (s) {
     out.verdict = s.verdict;
@@ -389,8 +391,9 @@ function repoReport(repo: string, step: Step, problem: string | null): FleetRepo
 }
 
 async function scanInChild(root: string, old: RepoLedger | null, options: Partial<ScanOptions>, env: NodeJS.ProcessEnv, opts: FleetOptions, scratch: string): Promise<FleetScan> {
-  const known = Object.values(old?.findings ?? {}).filter((r) => r.state !== "fixed").flatMap((r) => [r.path, r.package?.manifest]).filter((p): p is string => p !== undefined);
-  const request: ScanRequest = { root, options, known: [...new Set(known)] };
+  const open = Object.values(old?.findings ?? {}).filter((r) => r.state !== "fixed");
+  const known = open.flatMap((r) => [r.path, r.package?.manifest]).filter((p): p is string => p !== undefined);
+  const request: ScanRequest = { root, options, known: [...new Set(known)], packages: [...new Set(open.flatMap((r) => r.package?.name ?? []))] };
   const timeoutMs = opts.scanTimeoutMs ?? SCAN_TIMEOUT_MS;
   const r = await run(process.execPath, [CHILD], { cwd: join(scratch, "empty"), env: scanEnv(env, [scratch]), timeoutMs, input: JSON.stringify(request), ...(opts.signal ? { signal: opts.signal } : {}) });
   if (r.timedOut) throw new Error(`the scan did not finish within ${Math.round(timeoutMs / 1000)} seconds`);

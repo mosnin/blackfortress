@@ -150,9 +150,9 @@ export function checkDockerfile(text: string): Hit[] {
     const user = lastUser?.args.replace(/^--\S+\s+/, "").trim().split(/\s+/)[0] ?? "";
     const rootUser = /^(root|0)(:.*)?$/.test(user);
     if (!lastUser) {
-      hits.push({ rule: DOCKER_RULES.rootUser, line: lastFrom.line, snippet: `FROM ${lastFrom.args}`, matched: "no-user", detail: "No USER instruction follows the last FROM." });
+      hits.push({ rule: DOCKER_RULES.rootUser, line: lastFrom.line, anchor: true, snippet: `FROM ${lastFrom.args}`, matched: "no-user", detail: "No USER instruction follows the last FROM." });
     } else if (rootUser) {
-      hits.push({ rule: DOCKER_RULES.rootUser, line: lastUser.line, snippet: `USER ${lastUser.args}`, matched: "user-root" });
+      hits.push({ rule: DOCKER_RULES.rootUser, line: lastUser.line, anchor: true, snippet: `USER ${lastUser.args}`, matched: "user-root" });
     }
   }
   return hits;
@@ -199,7 +199,7 @@ function checkRun(i: DockerInstruction, hits: Hit[]): void {
   if (pipesRemoteToShell(cmd)) hits.push({ rule: DOCKER_RULES.curlPipeShell, line: i.line, snippet: `RUN ${cmd}`, matched: cmd });
   for (const seg of cmd.split(/&&|;|\|\|/)) {
     if (/\bapt-get\s+(?:\S+\s+)*install\b/.test(seg) && !/--no-install-recommends\b/.test(seg)) {
-      hits.push({ rule: DOCKER_RULES.aptRecommends, line: i.line, snippet: `RUN ${seg.trim()}`, matched: seg });
+      hits.push({ rule: DOCKER_RULES.aptRecommends, line: i.line, snippet: seg.trim(), matched: seg });
     }
   }
   if (/(^|[\s;&|(])sudo\s/.test(cmd)) hits.push({ rule: DOCKER_RULES.sudo, line: i.line, snippet: `RUN ${cmd}`, matched: cmd });

@@ -34,7 +34,7 @@ test("verified: target gone, evidence written with a valid self hash", async () 
     assert.equal(r.verdict, "verified", r.reasons.join("; "));
     assert.deepEqual(r.reasons, []);
     assert.equal(r.targets.length, 1);
-    assert.equal(r.targets[0]!.outcome, "fixed");
+    assert.equal(r.targets[0]!.outcome, "no-longer-reported");
     assert.ok(existsSync(r.evidencePath));
     assert.ok(r.evidencePath.endsWith(join(".blackfortress", "evidence", "1.json")));
     const doc = JSON.parse(readFileSync(r.evidencePath, "utf8")) as Record<string, unknown>;
@@ -114,7 +114,7 @@ test("rejected: a new finding at or above failOn", async () => {
     const r = await verifyFix({ root, baseline: BASELINE, baselineSha256: pin, scanHooks: hooksWith([markerScanner()]) });
     assert.equal(r.verdict, "rejected");
     assert.ok(r.reasons.some((x) => x.startsWith("new finding: BF-TEST-EXEC")), r.reasons.join("; "));
-    assert.equal(r.targets[0]!.outcome, "fixed");
+    assert.equal(r.targets[0]!.outcome, "no-longer-reported");
   } finally {
     cleanup(root);
   }

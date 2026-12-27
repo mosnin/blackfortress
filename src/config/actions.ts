@@ -103,13 +103,13 @@ export function checkWorkflow(text: string): Hit[] {
   if (topPerm && scalarText(topPerm.value) === "write-all") {
     hits.push({ rule: ACTIONS_RULES.writeAll, line: topPerm.keyLine, snippet: "permissions: write-all", matched: "top" });
   } else if (!topPerm && jobNodes.length > 0 && !jobNodes.every((j) => mapEntry(j, "permissions"))) {
-    hits.push({ rule: ACTIONS_RULES.noPermissions, line: 1, matched: "top" });
+    hits.push({ rule: ACTIONS_RULES.noPermissions, line: 1, anchor: true, matched: "top" });
   }
   const checksOutHead = allSteps.some((s) => isCheckout(s.node) && checkoutsHead(s.node));
   if (triggers.has("pull_request_target")) {
     for (const s of allSteps) {
       if (isCheckout(s.node) && checkoutsHead(s.node)) {
-        hits.push({ rule: ACTIONS_RULES.prtCheckout, line: s.line, snippet: "actions/checkout with pull request head ref", matched: `step:${s.line}` });
+        hits.push({ rule: ACTIONS_RULES.prtCheckout, line: s.line, anchor: true, snippet: "actions/checkout with pull request head ref", matched: `step:${s.line}` });
       }
     }
   }
@@ -123,7 +123,7 @@ export function checkWorkflow(text: string): Hit[] {
       if (script) checkScript(script, hits, false);
     }
     if (untrusted && isCheckout(s.node) && !isFalse(getPath(s.node, ["with", "persist-credentials"]))) {
-      hits.push({ rule: ACTIONS_RULES.persistCredentials, line: s.line, snippet: scalarText(mapGet(s.node, "uses")) ?? "actions/checkout", matched: `step:${s.line}` });
+      hits.push({ rule: ACTIONS_RULES.persistCredentials, line: s.line, anchor: true, snippet: scalarText(mapGet(s.node, "uses")) ?? "actions/checkout", matched: `step:${s.line}` });
     }
   }
   return hits;

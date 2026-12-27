@@ -29,7 +29,7 @@ test("routine: added, fixed, regressed and history entries", async () => {
     writeFiles(root, { "a.js": "fine();\n", "c.js": "x(VULN-CCC);\n" });
     const r2 = await run();
     assert.ok(r2.previousEntry !== null);
-    assert.deepEqual(r2.fixed.map((f) => f.ruleId), ["BF-TEST-AAA"]);
+    assert.deepEqual([r2.fixed, r2.noLongerReported!.map((f) => f.ruleId)], [[], ["BF-TEST-AAA"]]);
     assert.deepEqual(r2.added.map((f) => f.ruleId), ["BF-TEST-CCC"]);
     assert.equal(r2.unchanged, 1);
     assert.deepEqual(r2.regressed, []);
@@ -93,14 +93,14 @@ test("routine: an unconfirmed finding stays open until a full run confirms or fi
     assert.deepEqual([back.added, back.regressed, back.newAdvisories, back.unconfirmed], [[], [], [], []]);
     assert.equal(back.unchanged, 1);
     assert.deepEqual(back.scan.findings.map((f) => f.status), ["existing"]);
-    // Gone in an outage and confirmed gone by the next full run: fixed.
+    // Gone in an outage and gone from the next full run too: no longer reported.
     writeFiles(root, { "a.js": "fine();\n" });
     status = "partial";
     await run();
     status = "ran";
     const done = await run();
-    assert.deepEqual([ids(done.fixed), done.unconfirmed], [["BF-TEST-AAA"], []]);
-    assert.deepEqual(ids((await run()).fixed), []);
+    assert.deepEqual([done.fixed, ids(done.noLongerReported!), done.unconfirmed], [[], ["BF-TEST-AAA"], []]);
+    assert.deepEqual(ids((await run()).noLongerReported!), []);
   } finally {
     cleanup(root);
   }
@@ -184,7 +184,8 @@ test("routine: padding a line past the length limits is not a fix, on no later r
       assert.deepEqual([r.fixed.length, r.unconfirmed.length], [0, 2], `run ${i + 2}`);
     }
     writeFiles(root, { "a.js": "fine();\n", "conf.js": "fine();\n" });
-    assert.equal((await run()).fixed.length, 2);
+    const done = await run();
+    assert.deepEqual([done.fixed.length, done.noLongerReported!.length], [0, 2]);
   } finally {
     cleanup(root);
   }
@@ -199,7 +200,7 @@ test("routine: a deleted lockfile ends its findings when nothing is left to scan
     await runRoutine({ root, now: clock, scanHooks: hooksWith([stubSca(state)], clock) });
     rmSync(join(root, "package-lock.json"));
     const r = await runRoutine({ root, now: clock, scanHooks: hooksWith([idle], clock) });
-    assert.deepEqual([r.fixed.length, r.unconfirmed.length], [1, 0]);
+    assert.deepEqual([r.fixed.length, r.noLongerReported!.length, r.unconfirmed.length], [0, 1, 0]);
   } finally {
     cleanup(root);
   }

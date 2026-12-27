@@ -116,12 +116,12 @@ Create the two token files as root with mode 600, then `systemctl enable --now b
 
 **The digest** is posted only when there is something in it:
 
-- findings that are new, regressed (fixed earlier and back) or raised in severity, and findings whose suppression ended, at or above `alertAt`
+- findings that are new, regressed (fixed or no longer reported earlier, and back) or raised in severity, and findings whose suppression ended, at or above `alertAt`
 - one line for each repository scanned for the first time, instead of one per old finding. The same goes for a scanner that finishes in a repository for the first time, for example after an advisory outage during the first run.
 - a scanner that left something out, or a repository that could not be scanned (also because its ledger is damaged), on the second run in a row and then not again until it recovers. A repository's policy that switches a scanner off counts as leaving something out.
 - repositories the token can see that `fleet.json` does not name, once each
 
-A digest that is posted for any of these also lists what this run found fixed and every repository that was not scanned in it. A fix alone is not posted; the JSON report counts it and `RISKS.md` no longer lists the finding. Order is the same as everywhere in BlackFortress: known malware, exploited, severity, runtime before dev-only.
+A digest that is posted for any of these also lists what this run found fixed, what it does not report any more, and every repository that was not scanned in it. Neither is posted alone; the JSON report counts them (`fixed`, `noLongerReported`) and `RISKS.md` lists the finding no longer. Order is the same as everywhere in BlackFortress: known malware, exploited, severity, runtime before dev-only.
 
 Each alert is told only once, so a digest leaves none out without saying so. It names up to about 100 findings, of which a single noisy repository cannot take the place of the others, and counts the rest per repository and severity. What does not fit one comment goes into a second one.
 
@@ -137,11 +137,17 @@ Each alert is told only once, so a digest leaves none out without saying so. It 
 
 ## When something counts as fixed
 
-Only when the scanner that finds that kind of problem ran in full and the file was examined in full, or is gone. Otherwise the finding is `unconfirmed`: it stays in the open list, and it is not news when it is seen again. That is so when
+Only when the lockfile was read and has the package in a version that is not reported, from an address that belongs to it. Other findings that a scan does not see any more are "no longer reported", which is no proof of a repair: the scanners match lines, and a formatter or a comment can end a report while the code stays. The ledger closes both (`state` is `fixed`, and `unproven` is set for the second), and either one is a regression when it comes back.
+
+Both need a scanner that ran in full and a file that was examined in full, or is gone. Otherwise the finding is `unconfirmed`: it stays in the open list, and it is not news when it is seen again. That is so when
 
 - a policy exclude, the size limit or a failed scanner hides the place
 - the lockfile is there but could not be read, even when an ignore accepts that or the file is test input
 - a line of the file is too long for the rules (1000 characters for code, 500 for the generic secret rules) and could hold a finding, unless the same long lines were there when the finding was last seen
+
+It is so too when the entry of a package downloads something else than it states.
+
+The ledger keeps no code, so unlike `bf routine` and `bf verify` a fleet run cannot notice that the reported line still stands.
 
 A deleted lockfile ends its findings when nothing is left there to install. While the manifest beside it still declares dependencies, they stay `unconfirmed`.
 

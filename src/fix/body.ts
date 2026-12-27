@@ -8,7 +8,7 @@
 import { mdCell } from "../harness/util.js";
 import { compareSemver, parseSemver, sameLine } from "../sca/version.js";
 import { pushedLine } from "./github.js";
-import type { FixGroupResult, FixMember, VersionMove } from "./types.js";
+import { cleared as isCleared, type FixGroupResult, type FixMember, type VersionMove } from "./types.js";
 
 function code(s: string, max = 160): string {
   return "`" + (mdCell(s, max).replace(/\\\|/g, "/").replace(/\\+$/, "").trim() || " ") + "`";
@@ -64,7 +64,7 @@ export function largeJumps(g: Moved): string[] {
   return [...out];
 }
 
-const fixedMembers = (g: FixGroupResult): FixMember[] => (g.members ?? []).filter((m) => m.status === "fixed" || m.status === "proposed-unverified");
+const fixedMembers = (g: FixGroupResult): FixMember[] => (g.members ?? []).filter((m) => isCleared(m) || m.status === "proposed-unverified");
 /** Selected packages the branch does not fix. */
 const leftMembers = (g: FixGroupResult): FixMember[] => [...(g.members ?? []).filter((m) => !fixedMembers(g).includes(m)), ...(g.notAttempted ?? [])];
 /** The advisories that are gone from the lockfile. One advisory can be about several packages, and one of those may still be open. */
@@ -72,13 +72,22 @@ function clearedIds(g: FixGroupResult): string[] {
   const left = new Set(leftMembers(g).flatMap((m) => m.advisories.map((a) => a.id)));
   return [...new Set(fixedMembers(g).flatMap((m) => m.advisories.map((a) => a.id)))].filter((id) => !left.has(id));
 }
+/** "Fixes" only for a package that is still installed, in a version nobody reports. */
+const idLines = (ms: readonly Pick<FixMember, "advisories" | "versionsAfter">[], shown: (id: string) => boolean = () => true): string[] => {
+  const ids = (list: typeof ms): string[] => [...new Set(list.flatMap((m) => m.advisories.map((a) => a.id)))].filter((i) => ID.test(i) && shown(i)).sort();
+  const left = (m: (typeof ms)[number]): boolean => m.versionsAfter !== undefined && Object.values(m.versionsAfter).every((v) => v.length === 0);
+  const gone = ids(ms.filter(left));
+  const fixed = ids(ms.filter((m) => !left(m))).filter((i) => !gone.includes(i));
+  return [...(fixed.length > 0 ? [`Fixes ${fixed.join(", ")}.`] : []), ...(gone.length > 0 ? [`No longer reported: ${gone.join(", ")}.`] : [])];
+};
 const count = (n: number, one: string, many: string): string => `${n} ${n === 1 ? one : many}`;
 
 function groupCommitMessage(g: FixGroupResult): string {
   const done = fixedMembers(g);
   const lines = [`Update ${count(done.length, "package", "packages")} in ${messagePath(g.package)}`, ""];
-  const ids = clearedIds(g).filter((i) => ID.test(i)).sort();
-  if (ids.length > 0) lines.push(`Fixes ${ids.join(", ")}.`, "");
+  const clear = clearedIds(g);
+  const ids = idLines(done, (i) => clear.includes(i));
+  if (ids.length > 0) lines.push(...ids, "");
   const head = lines.length;
   for (const m of done) for (const v of m.moves) lines.push(`${m.package}: ${v.from} to ${became(m, v).join(", ") || "removed"}`);
   return [...lines.slice(0, head), ...new Set(lines.slice(head))].join("\n") + "\n";
@@ -88,8 +97,7 @@ const headline = (g: FixGroupResult): string => (newVersions(g) === "" ? `Remove
 
 export function commitMessage(g: FixGroupResult): string {
   if (g.members) return groupCommitMessage(g);
-  const ids = [...new Set(g.advisories.map((a) => a.id))].filter((i) => ID.test(i));
-  const lines = [headline(g), "", `Fixes ${ids.join(", ")}.`, ""];
+  const lines = [headline(g), "", ...idLines([g]), ""];
   for (const m of g.moves) lines.push(`${messagePath(m.manifest)}: ${m.from} to ${became(g, m).join(", ") || "removed"}`);
   return lines.join("\n") + "\n";
 }

@@ -138,13 +138,13 @@ function checkContainer(c: YamlMap, podSc: YamlNode | undefined, id: string, lis
   const priv = mapEntry(sc, "privileged");
   if (priv && isTrue(priv.value)) hits.push({ rule: K8S_RULES.privileged, line: priv.keyLine, snippet: "privileged: true", matched: id });
   if (!templated && !isFalse(mapGet(sc, "allowPrivilegeEscalation"))) {
-    hits.push({ rule: K8S_RULES.privEscalation, line, snippet: `name: ${label}`, matched: id });
+    hits.push({ rule: K8S_RULES.privEscalation, line, anchor: true, snippet: `name: ${label}`, matched: id });
   }
   const nonRoot = mapEntry(sc, "runAsNonRoot") ?? mapEntry(podSc, "runAsNonRoot");
   const uid = scalarText(mapGet(sc, "runAsUser")) ?? scalarText(mapGet(podSc, "runAsUser"));
   const uidNonZero = uid !== undefined && /^\d+$/.test(uid) && uid !== "0";
-  if (uid === "0") hits.push({ rule: K8S_RULES.runAsRoot, line, snippet: `name: ${label}`, matched: id, detail: "runAsUser is 0." });
-  else if (!templated && !(nonRoot && isTrue(nonRoot.value)) && !uidNonZero) hits.push({ rule: K8S_RULES.runAsRoot, line: nonRoot?.keyLine ?? line, snippet: `name: ${label}`, matched: id });
+  if (uid === "0") hits.push({ rule: K8S_RULES.runAsRoot, line, anchor: true, snippet: `name: ${label}`, matched: id, detail: "runAsUser is 0." });
+  else if (!templated && !(nonRoot && isTrue(nonRoot.value)) && !uidNonZero) hits.push({ rule: K8S_RULES.runAsRoot, line: nonRoot?.keyLine ?? line, anchor: true, snippet: `name: ${label}`, matched: id });
   const add = getPath(sc, ["capabilities", "add"]);
   for (const cap of seqItems(add)) {
     const v = (scalarText(cap) ?? "").toUpperCase().replace(/^CAP_/, "");
@@ -159,7 +159,7 @@ function checkContainer(c: YamlMap, podSc: YamlNode | undefined, id: string, lis
   if (listKey !== "ephemeralContainers" && !templated) {
     const limits = getPath(c, ["resources", "limits"]);
     if (!isMap(limits) || !mapGet(limits, "memory") || !mapGet(limits, "cpu")) {
-      hits.push({ rule: K8S_RULES.noLimits, line, snippet: `name: ${label}`, matched: id });
+      hits.push({ rule: K8S_RULES.noLimits, line, anchor: true, snippet: `name: ${label}`, matched: id });
     }
   }
 }

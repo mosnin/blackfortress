@@ -5,6 +5,7 @@
 // announced. Pure functions; no disk, no network. It holds findings only. Who
 // works on one and by when is not recorded here.
 
+import { judgeGone, type GoneOutcome } from "../harness/gone.js";
 import { leftOut, scannerForKind, settled } from "../harness/util.js";
 import { affectedVersions, SEVERITY_ORDER, type Exploited, type ExploitedCatalog, type Exposure, type Finding, type FindingKind, type PackageRef, type ScannerCoverage, type ScanResult, type Severity } from "../model.js";
 import { NOT_ATTEMPTED } from "../scan.js";
@@ -39,6 +40,8 @@ export interface LedgerFinding {
   /** The highest severity a digest has named. Null while none has. */
   alerted: Severity | null;
   fixedAt?: string;
+  /** With "fixed" only: a scan that did look does not report it any more, and nothing shows that it is fixed. */
+  unproven?: true;
 }
 
 export interface LedgerScan {
@@ -90,6 +93,9 @@ export function plain(s: string, max = 200): string {
   return one.length > max ? one.slice(0, max - 3) + "..." : one;
 }
 
+/** A package name as the ledger stores it. */
+export const packageName = (s: string): string => plain(s, 214);
+
 const ADVISORY = /^[A-Za-z][A-Za-z0-9]*-[A-Za-z0-9._:-]{1,80}$/;
 
 const pathOf = (r: Pick<LedgerFinding, "path" | "package">): string | undefined => r.path ?? r.package?.manifest;
@@ -99,7 +105,7 @@ function row(f: Finding, prev: LedgerFinding | undefined, now: string, scan: Fle
   if (f.location) out.path = plain(f.location.path);
   if (f.package) {
     const versions = affectedVersions(f.package).slice(0, 20);
-    out.package = { ecosystem: f.package.ecosystem, name: plain(f.package.name, 214), version: plain(f.package.version, 80), manifest: plain(f.package.manifest), affected: versions.map((v) => ({ version: plain(v.version, 80), ...(v.direct === undefined ? {} : { direct: v.direct }) })) };
+    out.package = { ecosystem: f.package.ecosystem, name: packageName(f.package.name), version: plain(f.package.version, 80), manifest: plain(f.package.manifest), affected: versions.map((v) => ({ version: plain(v.version, 80), ...(v.direct === undefined ? {} : { direct: v.direct }) })) };
   }
   const refs = (f.references ?? []).filter((r) => ADVISORY.test(r) && !/^CWE-/i.test(r)).sort((a, b) => Number(/^MAL-/i.test(b)) - Number(/^MAL-/i.test(a))).slice(0, 10);
   if (refs.length > 0) out.references = refs;
@@ -126,11 +132,12 @@ export function toFinding(fingerprint: string, r: LedgerFinding): Finding {
 
 const rank = (s: Severity): number => SEVERITY_ORDER[s];
 
-/** Whether the scan proves that a finding it does not report is gone. */
-function provenGone(r: LedgerFinding, scan: FleetScan): boolean {
+/** What the scan says about a finding it does not report. The ledger keeps no line of code, so one that still stands is not noticed here. */
+function whatBecame(r: LedgerFinding, scan: FleetScan): GoneOutcome {
   const path = pathOf(r);
-  if (path !== undefined && scan.unexamined.includes(path)) return false;
-  return settled(r.kind, path, scan.coverage, { gone: path !== undefined && scan.gone.includes(path), before: r.leftOut });
+  if (path !== undefined && scan.unexamined.includes(path)) return "unconfirmed";
+  if (!settled(r.kind, path, scan.coverage, { gone: path !== undefined && scan.gone.includes(path), before: r.leftOut })) return "unconfirmed";
+  return judgeGone(toFinding("", r), { packages: scan.packages ?? [], findings: scan.findings, coverage: scan.coverage }).outcome;
 }
 
 /** Whether a scanner did its job, apart from single files it could not read. An outage of the advisory service is neither. */
@@ -162,8 +169,10 @@ export interface ScanMeta {
 export interface Step {
   ledger: RepoLedger;
   alerts: Alert[];
-  /** Findings this scan proved gone. */
+  /** Findings this scan showed to be fixed. */
   fixed: string[];
+  /** Findings it does not report any more, without a proof. */
+  noLongerReported: string[];
 }
 
 export function emptyLedger(repo: string): RepoLedger {
@@ -177,6 +186,7 @@ export function afterScan(old: RepoLedger | null, scan: FleetScan, meta: ScanMet
   const findings: Record<string, LedgerFinding> = {};
   const alerts: Alert[] = [];
   const fixed: string[] = [];
+  const noLongerReported: string[] = [];
   const finished = new Set([...before.finished, ...scan.coverage.filter(finishedNow).map((c) => plain(c.scanner, 60))]);
   /** Scanners that finish here for the first time, and the unknown findings they bring. */
   const debut = new Map([...finished].filter((s) => !before.finished.includes(s)).map((s): [string, LedgerFinding[]] => [s, []]));
@@ -204,11 +214,12 @@ export function afterScan(old: RepoLedger | null, scan: FleetScan, meta: ScanMet
   }
   for (const [fp, r] of Object.entries(before.findings)) {
     if (Object.hasOwn(findings, fp)) continue;
-    if (r.state === "fixed") findings[fp] = r;
-    else if (!provenGone(r, scan)) findings[fp] = { ...r, state: "unconfirmed" };
+    const outcome = r.state === "fixed" ? null : whatBecame(r, scan);
+    if (outcome === null) findings[fp] = r;
+    else if (outcome === "unconfirmed") findings[fp] = { ...r, state: "unconfirmed" };
     else {
-      findings[fp] = { ...r, state: "fixed", fixedAt: meta.now };
-      fixed.push(fp);
+      findings[fp] = { ...r, state: "fixed", fixedAt: meta.now, ...(outcome === "fixed" ? {} : { unproven: true as const }) };
+      (outcome === "fixed" ? fixed : noLongerReported).push(fp);
     }
   }
 
@@ -242,7 +253,7 @@ export function afterScan(old: RepoLedger | null, scan: FleetScan, meta: ScanMet
       const exploited = rows.filter((r) => r.exploited).length;
       alerts.push({ repo: meta.repo, why: "first scan", detail: `${scanner} finished here for the first time and found ${listed(tally(rows), meta.alertAt)}${exploited > 0 ? `; ${exploited} exploited in the wild` : ""}` });
     }
-    return { ledger, alerts, fixed };
+    return { ledger, alerts, fixed, noLongerReported };
   }
 
   // First sight of a repository is one line, not one alert per old finding.
@@ -253,7 +264,7 @@ export function afterScan(old: RepoLedger | null, scan: FleetScan, meta: ScanMet
   if (lastScan.suppressed > 0) parts.push(`${lastScan.suppressed} suppressed`);
   const missing = [...texts.values()];
   if (missing.length > 0) parts.push(`not fully scanned: ${missing.slice(0, 3).join(", ")}${missing.length > 3 ? ` and ${missing.length - 3} more` : ""}`);
-  return { ledger, alerts: [{ repo: meta.repo, why: "first scan", detail: parts.join("; ") }], fixed };
+  return { ledger, alerts: [{ repo: meta.repo, why: "first scan", detail: parts.join("; ") }], fixed, noLongerReported };
 }
 
 /** The ledger after an attempt that produced no scan. Findings stay as they were: nothing was learned about them. */
@@ -261,7 +272,7 @@ export function afterFailure(old: RepoLedger | null, repo: string, reason: strin
   const before = old ?? emptyLedger(repo);
   const failing = { runs: (before.failing?.runs ?? 0) + 1, since: before.failing?.since ?? now, reason: plain(reason, 300) };
   const alerts: Alert[] = failing.runs === BLIND_AFTER ? [{ repo, why: "not scanned", detail: failing.reason }] : [];
-  return { ledger: { ...before, repo, failing }, alerts, fixed: [] };
+  return { ledger: { ...before, repo, failing }, alerts, fixed: [], noLongerReported: [] };
 }
 
 export function tally(rows: readonly { severity: Severity }[]): Record<Severity, number> {
@@ -341,6 +352,7 @@ const LEDGER = shape({
       firstSeen: text,
       alerted: orNull(severity),
       fixedAt: maybe(text),
+      unproven: maybe(oneOf(true)),
     }),
   ),
 });

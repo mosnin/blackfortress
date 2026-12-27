@@ -91,6 +91,12 @@ export interface Location {
   startColumn?: number;
   /** A short excerpt. Secrets are always redacted before they reach this field. */
   snippet?: string;
+  /**
+   * The line only names the place, because something is missing or wrong near
+   * it: a Dockerfile without USER is reported at its FROM. A repair can leave
+   * the line as it is. Additive, optional.
+   */
+  anchor?: true;
 }
 
 export interface FixSuggestion {
