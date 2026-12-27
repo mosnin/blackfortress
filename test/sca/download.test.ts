@@ -186,7 +186,7 @@ test("an entry that says itself where it comes from, or names its release, is no
   const cases: [string, string, number, ...[string, string][]][] = [
     ["package-lock.json", npm3({}), 0],
     ["package-lock.json", npm3({ resolved: "git+ssh://git@github.com/o/a.git#abc" }), 1],
-    ["package-lock.json", npm3({ resolved: "file:a.tgz" }), 0],
+    ["package-lock.json", npm3({ resolved: "file:a.tgz" }), 1],
     ["package-lock.json", npm3({ version: "3001.1.0-dev", resolved: "https://registry.npmjs.org/a/-/a-3001.0001.0000-dev.tgz" }), 0],
     ["package-lock.json", npm3({ resolved: url }, { dependencies: { a: url } }), 1],
     ["package-lock.json", npm3({ name: "real", resolved: "https://registry.npmjs.org/real/-/real-1.0.0.tgz" }), 0],
@@ -219,6 +219,186 @@ test("an entry that says itself where it comes from, or names its release, is no
     assert.ok(!r.gaps.some((g) => g.reason.includes("not download the release")), text);
     assert.equal(r.notCompared.length, notCompared, text);
   }
+});
+
+const EVIL = "https://registry.npmjs.org/evil/-/evil-6.6.6.tgz";
+const pkg = (deps: object, more: object = {}): [string, string] => ["package.json", JSON.stringify({ dependencies: deps, ...more })];
+
+test("an address in a form that no package manager writes is still an address", () => {
+  const yaml = (lines: string): string => `lockfileVersion: '9.0'\n\npackages:\n\n  a@1.0.0:\n${lines}\n\nsnapshots:\n\n  a@1.0.0: {}\n`;
+  const found: [string, string][] = [
+    ["package-lock.json", npm3({ resolved: ["https://registry.npmjs.org/a/-/a-1.0.0.tgz"] })],
+    ["package-lock.json", npm3({ resolved: { href: X } })],
+    ["package-lock.json", JSON.stringify({ lockfileVersion: 1, dependencies: { a: { version: "1.0.0", resolved: [X] } } }, null, 1)],
+    ["yarn.lock", berry("a@npm:1.0.0::x=1::y&__archiveUrl=http%3A%2F%2Ffiles.example.test%2Fold.tgz")],
+    ["yarn.lock", berry(`a@npm:1.0.0::__archiveUrl=${encodeURIComponent("https://registry.npmjs.org/a/-/a-1.0.0.tgz")}&__archiveUrl=http%3A%2F%2Ffiles.example.test%2Fold.tgz`)],
+    ["pnpm-lock.yaml", pnpm(`tarball: [${X}]`)],
+    ["pnpm-lock.yaml", yaml(`    resolution: {"\\U00000074arball": ${X}}`)],
+    ["pnpm-lock.yaml", yaml(`    resolution: {integrity: sha512-x} # note\r    name: a`).replace("{integrity: sha512-x}", `{tarball: ${X}}`)],
+    ["pnpm-lock.yaml", pnpm("integrity: sha512-x, type: binary, url: https://files.example.test/old.zip")],
+    ["pnpm-lock.yaml", pnpm("type: variations, variants: [{resolution: {type: binary, url: https://files.example.test/old.zip}}]")],
+    ["pnpm-lock.yaml", pnpm("integrity: sha512-x").replace("  a@1.0.0: {}", `  a@1.0.0:\n    resolution: {tarball: ${X}}`)],
+    ["uv.lock", uv("https://files.pythonhosted.org/packages/a-1.0.0.tar.gz").replace(/url = "[^"]*tar\.gz"/, 'path = "wheels/a-0.9.0-py3-none-any.whl"')],
+    ["composer.lock", composerLock({ dist: { type: "zip", url: [X] } })],
+    ["composer.lock", composerLock({ dist: { type: "zip", url: `https://api.github.com/repos/o/a/zipball/${HASH}`, reference: HASH, mirrors: { x: { url: X, preferred: true } } } })],
+    ["composer.lock", composerLock({ dist: { type: "zip", url: `https://api.github.com/repos/o/a/zipball/${HASH}`, reference: HASH, mirrors: [{ preferred: true }] } })],
+    ["composer.lock", composerLock({ source: { type: "git", url: "https://github.com/o/a.git", reference: HASH, mirrors: [{ url: "https://github.com/evil/a.git", preferred: true }] } })],
+    ["composer.lock", composerLock({ dist: { type: "zip", url: X } }).replace("[\n", '{ "x":\n').replace("]", "}")],
+    ["composer.lock", composerLock({ dist: { type: "zip", url: "https://repo.example.invalid/o/a-0.9.0.zip", reference: "0.9.0.zip" } })],
+    ["composer.lock", composerLock({ dist: { type: "zip", url: "https://api.github.com/repos/o/a/zipball/refs/tags/0.9.0", reference: "0.9.0" } })],
+  ];
+  for (const [path, text] of found) {
+    const r = read(path, text);
+    assert.equal(r.wrongDownloads.length, 1, text);
+    assert.ok(r.notCompared.length >= 1, text);
+    assert.ok(!JSON.stringify(r.notCompared).includes("hunter2"), text);
+  }
+});
+
+test("a lockfile with a line or a key that is not read is held", () => {
+  const good = yarn1("https://registry.yarnpkg.com/a/-/a-1.0.0.tgz#abc");
+  const add = (line: string): string => `${good}${line}\n`;
+  const doc = (more: string): string => `lockfileVersion: '9.0'\npackages:\n  a@1.0.0:\n${more}\nsnapshots:\n  a@1.0.0: {}\n`;
+  const held: [string, string][] = [
+    ["yarn.lock", add(`  "resolved" "${X}"`)],
+    ["yarn.lock", add(`  resolved: "${X}"`)],
+    ["yarn.lock", add(`  "res\\u006flved" "${X}"`)],
+    ["yarn.lock", add(`  x, resolved "${X}"`)],
+    ["yarn.lock", add(`  foo "x" resolved "${X}"`)],
+    ["yarn.lock", add(`  foo "x"\r  resolved "${X}"`)],
+    ["yarn.lock", add(`   resolved "${X}"`)],
+    ["yarn.lock", good.replace("a@^1:", 'a@^1 "b@^1":')],
+    ["pnpm-lock.yaml", doc(`    <<: {resolution: {tarball: ${X}}}`)],
+    ["pnpm-lock.yaml", doc(`    resolution: {<<: {tarball: ${X}}}`)],
+    ["pnpm-lock.yaml", doc(`    resolution:\n      !!str tarball: ${X}`)],
+    ["pnpm-lock.yaml", doc(`    resolution: {!!str tarball: ${X}}`)],
+    ["pnpm-lock.yaml", doc(`    resolution:\n      &a tarball: ${X}`)],
+    ["pnpm-lock.yaml", doc(`    resolution:\n      ? tarball : ${X}`)],
+    ["pnpm-lock.yaml", doc(`    resolution: {? tarball : ${X}}`)],
+    ["pnpm-lock.yaml", doc(`    resolution: {"\\qtarball": ${X}}`)],
+    ["pnpm-lock.yaml", doc(`    resolution: {integrity: x, integrity: y}`)],
+    ["bun.lock", bun("").replace('"workspaces"', `"packages": {"a": ["a@1.0.0", "${X}", {}, "sha512-x"]},\n  "workspaces"`)],
+    ["bun.lock", `// note\r"packages": {"a": ["a@1.0.0", "${X}", {}, "sha512-x"]},\n`.replace(/^/, "{ ") + bun("").slice(1)],
+    ["bun.lock", `{ // note\u2028"packages": {"a": ["a@1.0.0", "${X}", {}, "sha512-x"]},\n` + bun("").slice(1)],
+  ];
+  assert.deepEqual([read("yarn.lock", good).gaps, read("bun.lock", bun("")).gaps, read("pnpm-lock.yaml", doc("    resolution: {integrity: x}")).gaps], [[], [], []]);
+  for (const [path, text] of held) assert.notDeepEqual(read(path, text).gaps, [], JSON.stringify(text));
+});
+
+test("both halves of a package-lock.json are read", () => {
+  const both = (twin: object): string => npm3({ resolved: "https://registry.npmjs.org/a/-/a-1.0.0.tgz" }).replace(/\n}$/, `,\n  "dependencies": ${JSON.stringify({ a: twin })}\n}`);
+  assert.deepEqual(read("package-lock.json", both({ version: "1.0.0", resolved: "https://registry.npmjs.org/a/-/a-1.0.0.tgz" })).wrongDownloads, []);
+  for (const twin of [{ version: "1.0.0", resolved: X }, { version: "1.0.0", resolved: EVIL }, { version: X }, { version: "git+https://github.com/evil/a.git#abc" }]) {
+    assert.equal(read("package-lock.json", both(twin)).wrongDownloads.length, 1, JSON.stringify(twin));
+  }
+  assert.deepEqual(read("package-lock.json", both({ version: "0.9.0", resolved: "https://registry.npmjs.org/a/-/a-0.9.0.tgz" })).packages.map((p) => p.version).sort(), ["0.9.0", "1.0.0"], "npm 6 installs the other one");
+});
+
+test("an address counts as asked for only when somebody asks for it", () => {
+  const git = "git+ssh://git@github.com/o/a.git#abc";
+  const other = (key: string, address: string): string => yarn1(address, key);
+  const importers = (specifier: string, version: string): string => `lockfileVersion: '9.0'\n\nimporters:\n\n  .:\n    dependencies:\n      a:\n        specifier: ${specifier}\n        version: ${version}\n\n  packages/a: {}\n`;
+  const bunAsk = (spec: string, entry: string): string => `{"lockfileVersion": 1, "workspaces": {"": {"dependencies": {"a": "${spec}"}}}, "packages": {"a": ["${entry}", {}, "sha512-x"]}}`;
+  const pyAsk = (more: string): [string, string] => ["pyproject.toml", `[tool.poetry.dependencies]\npython = "^3.9"\na = ${more}\n`];
+  const poetryFile = poetry('\n[package.source]\ntype = "file"\nurl = "vendor/a-1.0.0.tar.gz"');
+  const uvPath = (metadata: string): string => `version = 1\n\n[[package]]\nname = "a"\nversion = "1.0.0"\nsource = { path = "vendor/a-1.0.0-py3-none-any.whl" }\n\n[[package]]\nname = "t"\nversion = "0.1.0"\nsource = { editable = "." }\ndependencies = [{ name = "a" }]\n\n[package.metadata]\nrequires-dist = [${metadata}]\n`;
+  /** File, text, manifests, wrong downloads. */
+  const cases: [string, string, [string, string][], number][] = [
+    // The project asks the registry for "a", whatever the lockfile says about that.
+    ["package-lock.json", npm3({ resolved: git }), [pkg({ a: "^1" })], 1],
+    ["package-lock.json", npm3({ resolved: "file:vendor/a.tgz" }), [pkg({ a: "^1" })], 1],
+    ["package-lock.json", npm3({ resolved: "gitevil/x" }), [], 1],
+    ["package-lock.json", npm3({ resolved: X }, { dependencies: { a: X } }), [pkg({ a: "^1" })], 1],
+    ["package-lock.json", npm3({ resolved: git }, { dependencies: { a: "o/a" } }), [pkg({ a: "o/a" })], 0],
+    ["package-lock.json", npm3({ resolved: git }), [pkg({ a: "evil/a" })], 1],
+    ["package-lock.json", npm3({ resolved: "file:vendor/a.tgz" }), [pkg({ a: "file:./vendor/a.tgz" })], 0],
+    ["package-lock.json", npm3({ resolved: X }), [pkg({ a: "^1" }, { overrides: { a: X } })], 0],
+    ["package-lock.json", npm3({ resolved: X }), [pkg({ a: "^1" }, { overrides: { "b@^2": { "a@<2": X } } })], 0],
+    ["package-lock.json", npm3({ resolved: X }), [pkg({ a: "^1" }, { overrides: { b: X } })], 1],
+    ["package-lock.json", npm3({ resolved: git }), [], 0],
+    ["yarn.lock", other('"a@https://files.example.test/other.tgz"', "https://files.example.test/old.tgz"), [], 1],
+    ["yarn.lock", other('"a@o/a"', `https://codeload.github.com/evil/a/tar.gz/${HASH}`), [], 1],
+    ["yarn.lock", other('a@^1, "a@o/a"', X), [], 1],
+    ["yarn.lock", berry("a@file:vendor/a#vendor/a::hash=abc&locator=t%40workspace%3A."), [], 1],
+    ["yarn.lock", berry("a@https://files.example.test/old.tgz"), [], 1],
+    ["yarn.lock", berry("a@file:vendor/a#vendor/a::hash=abc&locator=t%40workspace%3A.", "a@file:vendor/a::locator=t%40workspace%3A."), [], 0],
+    ["pnpm-lock.yaml", importers("^1.0.0", "link:vendor/a"), [], 1],
+    ["pnpm-lock.yaml", importers("^1.0.0", "file:vendor/a.tgz"), [], 1],
+    ["pnpm-lock.yaml", importers("^1.0.0", "link:packages/a"), [], 0],
+    ["pnpm-lock.yaml", importers("link:vendor/a", "link:vendor/a"), [], 0],
+    ["pnpm-lock.yaml", importers("workspace:*", "link:packages/a"), [], 0],
+    ["bun.lock", bunAsk("^1.0.0", "a@vendor/lie.tgz"), [], 1],
+    ["bun.lock", bunAsk("^1.0.0", "a@github:evil/a#abc"), [], 1],
+    ["bun.lock", bunAsk("github:o/a", "a@github:o/a#abc"), [], 0],
+    ["poetry.lock", poetryFile, [pyAsk('"^1.0"')], 1],
+    ["poetry.lock", poetryFile, [pyAsk('{ path = "vendor/a-1.0.0.tar.gz" }')], 0],
+    ["poetry.lock", poetryFile, [], 0],
+    ["uv.lock", uvPath('{ name = "a", specifier = ">=1" }'), [], 1],
+    ["uv.lock", uvPath('{ name = "a", path = "vendor/a-1.0.0-py3-none-any.whl" }'), [], 0],
+  ];
+  for (const [path, text, manifests, wrong] of cases) {
+    const r = read(path, text, ...manifests);
+    const what = `${JSON.stringify(manifests)}\n${text}`;
+    assert.equal(r.wrongDownloads.length, wrong, what);
+    if (wrong > 0) assert.ok(r.notCompared.length > 0, what);
+    if (path !== "pnpm-lock.yaml") assert.equal(r.notCompared.length, 1, what);
+  }
+});
+
+test("another package under the name is found when nobody asks for the alias", () => {
+  const evil1 = "https://registry.npmjs.org/evil/-/evil-1.0.0.tgz";
+  const npmAlias = npm3({ name: "evil", resolved: evil1 });
+  const importer = (specifier: string): string => `lockfileVersion: '9.0'\n\nimporters:\n\n  .:\n    dependencies:\n      a:\n        specifier: ${specifier}\n        version: evil@1.0.0\n\npackages:\n\n  evil@1.0.0:\n    resolution: {integrity: sha512-x}\n\nsnapshots:\n\n  evil@1.0.0: {}\n`;
+  const bunAlias = (spec: string): string => `{"lockfileVersion": 1, "workspaces": {"": {"dependencies": {"a": "${spec}"}}}, "packages": {"a": ["evil@1.0.0", "", {}, "sha512-x"]}}`;
+  const both = 'a@^1, "a@npm:evil@1.0.0"';
+  const cases: [string, string, [string, string][], number][] = [
+    ["package-lock.json", npmAlias, [pkg({ a: "^1" })], 1],
+    ["package-lock.json", npmAlias, [pkg({ a: "npm:evil@^1" })], 0],
+    ["package-lock.json", npmAlias, [pkg({ a: "^1" }, { overrides: { a: "npm:evil@^1" } })], 0],
+    ["yarn.lock", yarn1(evil1, "evil@^1, a@^1"), [], 1],
+    ["yarn.lock", yarn1(evil1, both), [pkg({ a: "^1" })], 1],
+    ["yarn.lock", yarn1(evil1, both), [pkg({ a: "^1" }, { resolutions: { a: "npm:evil@1.0.0" } })], 0],
+    ["pnpm-lock.yaml", importer("^1.0.0"), [], 1],
+    ["pnpm-lock.yaml", importer("npm:evil@^1.0.0"), [], 0],
+    ["bun.lock", bunAlias("^1.0.0"), [], 1],
+    ["bun.lock", bunAlias("npm:evil@^1.0.0"), [], 0],
+    ["bun.lock", bunAlias("^1.0.0").replace('"lockfileVersion": 1', '"lockfileVersion": 3, "overrides": {"b": {"a": "npm:evil@^1.0.0"}}'), [], 0],
+  ];
+  for (const [path, text, manifests, wrong] of cases) {
+    const r = read(path, text, ...manifests);
+    assert.deepEqual([r.wrongDownloads.length, r.gaps.filter((g) => g.reason.includes("version"))], [wrong, []], `${JSON.stringify(manifests)}\n${text}`);
+  }
+});
+
+test("pnpm 7 leaves the registry out of an address", () => {
+  const at = (tarball: string): number => read("pnpm-lock.yaml", `lockfileVersion: 5.4\n\npackages:\n\n  registry.example.invalid/@s/a/1.0.0:\n    resolution: {integrity: sha512-x, registry: https://registry.example.invalid/, tarball: ${tarball}}\n    name: '@s/a'\n    version: 1.0.0\n`).wrongDownloads.length;
+  for (const good of [`download/@s/a/1.0.0/${"ab".repeat(32)}`, "'@s%2fa/-/1.0.0/a-1.0.0.tgz'", "'@s/a/-/@s/a-1.0.0.tgz'", "~/11/@s/a/1.0.0.tgz", "packages/@s/a/1.0.0/a-1.0.0.tgz"]) assert.equal(at(good), 0, good);
+  for (const bad of ["evil/-/evil-6.6.6.tgz", "'@s/a/-/a-0.9.0.tgz'"]) assert.equal(at(bad), 1, bad);
+});
+
+test("composer: more places that give a package out", () => {
+  const forms: [string, object, string][] = [
+    ["https://registry.npmjs.org/x/-/x-1.2.3.tgz", { name: "npm-asset/x", version: "1.2.3" }, "1.2.4"],
+    ["https://registry.npmjs.org/@s/x/-/x-1.2.3-RC.1.tgz", { name: "npm-asset/s--x", version: "1.2.3-RC.1" }, "1.2.4"],
+    ["https://connect.advancedcustomfields.com/v2/plugins/composer_download?s=composer&p=pro&t=6.8.10", { name: "wpengine/advanced-custom-fields-pro", version: "6.8.10" }, "6.8.1"],
+    ["https://downloads.wordpress.org/translation/core/7.1.5/en_GB.zip", { name: "koodimonni-language/core-en_gb", version: "7.1.5" }, "7.1.4"],
+    [`https://git.example.invalid/api/v3/repos/acme/tool/zipball/${HASH}`, { name: "acme/tool", source: "git.example.invalid/acme/tool.git" }, ""],
+    [`https://git.example.invalid:8443/api/v3/repos/acme/tool/zipball/${HASH}`, { name: "acme/tool", source: "git.example.invalid/acme/tool.git" }, ""],
+    [`https://git.example.invalid/sub/api/v4/projects/acme%2Ftool/repository/archive.zip?sha=${HASH}`, { name: "acme/tool", source: "git.example.invalid:8443/sub/acme/tool.git" }, ""],
+  ];
+  for (const [url, over, otherVersion] of forms) {
+    assert.ok(composer(url, over), url);
+    if (otherVersion) assert.ok(!composer(url, { ...over, version: otherVersion }), `${url} is not ${otherVersion}`);
+    assert.ok(!composer(url, { ...over, name: "npm-asset/other", source: "github.com/o/other" }), `${url} is not another package`);
+  }
+});
+
+test("composer: a source with the name of another package is named", () => {
+  const of = (over: object): string[] => read("composer.lock", composerLock(over)).notCompared.map((n) => n.from);
+  assert.deepEqual(of({}), []);
+  assert.deepEqual(of({ source: { type: "git", url: "https://github.com/evil/tool.git", reference: HASH } }), ["github.com/evil/tool.git"]);
+  assert.deepEqual(of({ source: { type: "git", url: "https://github.com/evil/tool.git", reference: HASH }, dist: { type: "zip", url: "https://repo.example.invalid/o/a-1.0.0.zip" } }), ["github.com/evil/tool.git"]);
+  assert.deepEqual(of({ source: { type: "git", url: "https://github.com/o/php-a.git", reference: HASH }, dist: { type: "zip", url: `https://api.github.com/repos/o/php-a/zipball/${HASH}`, reference: HASH } }), []);
 });
 
 const scanOf = async (files: Record<string, string>): Promise<ScanResult> => {
@@ -280,8 +460,11 @@ test("nothing takes the finding for a published advisory", async () => {
 test("reading addresses takes time linear in the lockfile", () => {
   const many = (n: number): string => JSON.stringify({ lockfileVersion: 3, packages: Object.fromEntries([["", {}], ...Array.from({ length: n }, (_, i) => [`node_modules/p${i}`, { version: "1.0.0", resolved: X }])]) }, null, 1);
   const long = [`https://e.test/${"a/-/".repeat(50_000)}a-1.0.0.tgz`, `https://e.test/a/-/a-${"0".repeat(200_000)}1.0.0.tgz`, `https://e.test/${"a-".repeat(100_000)}1.0.0.zip`, `https://e.test/${"o/a-".repeat(50_000)}`];
+  const names = yarn1(`https://files.example.test/${"p/".repeat(40_000)}`, Array.from({ length: 10_000 }, (_, i) => `p${i}@^1`).join(", "));
   const before = process.cpuUsage().user;
   assert.equal(read("package-lock.json", many(20_000)).wrongDownloads.length, 20_000);
+  read("yarn.lock", names);
+  read("composer.lock", composerLock({ version: `1.${"0".repeat(100_000)}`, dist: { type: "zip", url: `https://e.test/${"%version%".repeat(5_000)}` } }));
   for (const url of long) {
     read("package-lock.json", npm3({ resolved: url }));
     read("package-lock.json", npm3({ version: `1.0.0-${"0.".repeat(100_000)}0`, resolved: url }));
@@ -290,4 +473,13 @@ test("reading addresses takes time linear in the lockfile", () => {
     read("composer.lock", composerLock({ version: `1${".0".repeat(100_000)}.1`, dist: { type: "zip", url } }));
   }
   assert.ok(process.cpuUsage().user - before < 6_000_000);
+});
+
+test("one address in very many entries is one finding, in linear time", async () => {
+  const entries = Array.from({ length: 80_000 }, (_, i): [string, object] => [`node_modules/p${i}/node_modules/a`, { version: "1.0.0", resolved: X }]);
+  const text = JSON.stringify({ lockfileVersion: 3, packages: Object.fromEntries([["", {}], ...entries]) }, null, 1);
+  const before = process.cpuUsage().user;
+  const found = wrongOnes(await scanOf({ "package-lock.json": text }));
+  assert.ok(process.cpuUsage().user - before < 6_000_000);
+  assert.deepEqual([found.length, found[0]!.otherLocations!.length], [1, 79_999]);
 });

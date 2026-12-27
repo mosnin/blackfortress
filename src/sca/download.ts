@@ -32,8 +32,11 @@ interface Address {
   query: URLSearchParams;
 }
 
+/** Longer than any address of a real release. Nothing longer belongs to one, which keeps the work linear in the size of the lockfile. */
+export const MAX_ADDRESS = 4096;
+
 function readAddress(url: string): Address | null {
-  if (!/^https?:\/\//i.test(url)) return null;
+  if (url.length > MAX_ADDRESS || !/^https?:\/\//i.test(url)) return null;
   try {
     const u = new URL(url);
     const segments = decodeURIComponent(u.pathname).split("/").filter(Boolean);
@@ -43,8 +46,8 @@ function readAddress(url: string): Address | null {
   }
 }
 
-/** Longer than any file name of a real release. It keeps the comparisons below linear in the size of the lockfile. */
-const MAX_FILE_NAME = 512;
+/** Longer than any file name or version of a real release, for the same reason. */
+export const MAX_FILE_NAME = 512;
 
 // ---------- npm ----------
 
@@ -67,6 +70,7 @@ export function bareVersion(v: string): string {
  *   download/name/1.0.0/<hash>            GitHub Packages
  */
 export function npmDownload(url: string, want: Release): boolean {
+  if (url.length > MAX_ADDRESS || want.version.length > MAX_FILE_NAME) return false;
   const name = want.name.split("/");
   const base = name.at(-1)!;
   const version = bareVersion(want.version);
@@ -118,7 +122,12 @@ export function isPythonArchive(url: string): boolean {
  * and version from there.
  */
 export function pypiDownload(url: string, want: Release): boolean {
-  const file = readAddress(url)?.segments.at(-1);
+  return pypiFile(readAddress(url)?.segments.at(-1), want);
+}
+
+/** The same for a file name or a path on disk, which is what an index in a folder gives. */
+export function pypiFile(path: string | undefined, want: Release): boolean {
+  const file = path?.split(/[\\/]/).at(-1);
   if (file === undefined || file.length > MAX_FILE_NAME || want.version.length > MAX_FILE_NAME) return false;
   const name = normalizePyPIName(want.name);
   const same = (n: string, v: string): boolean => normalizePyPIName(n) === name && parsePep440(v) !== null && comparePep440(v, want.version) === 0;
@@ -148,13 +157,18 @@ export interface ComposerEntry extends Release {
 function repositoryArchive(at: Address): { repo: string; ref: string } | null {
   const { host, segments: s } = at;
   const archive = (ref: string[]): string => ref.join("/").replace(/^refs\/tags\//, "").replace(/\.(?:zip|tar\.gz|tar\.bz2|tar)$/i, "");
-  if (host === "api.github.com" && s[0] === "repos" && (s[3] === "zipball" || s[3] === "tarball")) return { repo: `github.com/${s[1]}/${s[2]}`, ref: archive(s.slice(4)) };
+  const ball = (x: string | undefined): boolean => x === "zipball" || x === "tarball";
+  if (host === "api.github.com" && s[0] === "repos" && ball(s[3])) return { repo: `github.com/${s[1]}/${s[2]}`, ref: archive(s.slice(4)) };
+  // GitHub Enterprise.
+  if (s[0] === "api" && s[1] === "v3" && s[2] === "repos" && ball(s[5])) return { repo: `${host}/${s[3]}/${s[4]}`, ref: archive(s.slice(6)) };
   if (host === "codeload.github.com" && /^(?:legacy\.)?(?:zip|tar\.gz)$/.test(s[2] ?? "")) return { repo: `github.com/${s[0]}/${s[1]}`, ref: archive(s.slice(3)) };
   // Gitea and Forgejo.
   if (s[0] === "api" && s[1] === "v1" && s[2] === "repos" && s[5] === "archive") return { repo: `${host}/${s[3]}/${s[4]}`, ref: archive(s.slice(6)) };
+  // GitLab, which can be mounted below a path.
   const end = s.length - 2;
-  if (s[0] === "api" && s[1] === "v4" && s[2] === "projects" && s[end] === "repository" && /^archive(?:\.|$)/.test(s[end + 1]!)) return { repo: `${host}/${s.slice(3, end).join("/")}`, ref: at.query.get("sha") ?? "" };
-  if (s[2] === "archive" || s[2] === "get" || (host === "github.com" && (s[2] === "zipball" || s[2] === "tarball"))) return { repo: `${host}/${s[0]}/${s[1]}`, ref: archive(s.slice(3)) };
+  const api = s.findIndex((x, i) => x === "api" && s[i + 1] === "v4" && s[i + 2] === "projects");
+  if (api >= 0 && s[end] === "repository" && /^archive(?:\.|$)/.test(s[end + 1]!)) return { repo: [host, ...s.slice(0, api), ...s.slice(api + 3, end)].join("/"), ref: at.query.get("sha") ?? "" };
+  if (s[2] === "archive" || s[2] === "get" || (host === "github.com" && ball(s[2]))) return { repo: `${host}/${s[0]}/${s[1]}`, ref: archive(s.slice(3)) };
   return null;
 }
 
@@ -186,28 +200,49 @@ function versionPattern(version: string): RegExp {
  * of the package. Other registries name the package, and the version or the commit.
  */
 export function composerDownload(e: ComposerEntry): boolean {
+  const [vendor, base] = e.name.toLowerCase().split("/");
+  if (!vendor || !base || e.url.length > MAX_ADDRESS || [e.name, e.version, e.reference ?? ""].some((x) => x.length > MAX_FILE_NAME)) return false;
   // composer fills these in itself when it downloads.
   const url = e.url.replace(/%(package|prettyVersion|version|reference)%/g, (_, k: string) => (k === "package" ? e.name : k === "reference" ? (e.reference ?? "") : e.version));
+  // asset-packagist.org: "scope--name" is @scope/name at npm.
+  if (vendor === "npm-asset" && npmDownload(url, { name: base.includes("--") ? `@${base.replace("--", "/")}` : base, version: e.version })) return true;
   const at = readAddress(url);
-  const [vendor, base] = e.name.toLowerCase().split("/");
-  if (at === null || !vendor || !base || url.length > 4 * MAX_FILE_NAME || e.version.length > MAX_FILE_NAME) return false;
+  if (at === null) return false;
   const reference = e.reference || e.sourceReference;
   const archive = repositoryArchive(at);
   if (archive !== null) {
     const bare = (v: string): string => v.replace(/^v/i, "").toLowerCase();
-    const repo = archive.repo.toLowerCase();
-    const known = e.source === undefined ? `${archive.repo.split("/")[0]}/${e.name}` : e.source.replace(/\.git\/?$|\/$/, "");
-    const oneCommit = archive.ref === reference && (e.sourceReference === undefined || e.sourceReference === reference);
-    return known.toLowerCase() === repo && archive.ref !== "" && (oneCommit || bare(archive.ref) === bare(e.version));
+    const known = e.source === undefined ? `${archive.repo.split("/")[0]}/${e.name}` : plainRepository(e.source);
+    // Anything but a commit can be the tag of another version.
+    const oneCommit = COMMIT.test(archive.ref) && archive.ref === reference && (e.sourceReference === undefined || e.sourceReference === reference);
+    return known.toLowerCase() === archive.repo.toLowerCase() && (oneCommit || bare(archive.ref) === bare(e.version));
   }
   // GitLab has a package registry under /api, and what people put there everywhere else.
   if (GIT_HOSTS.test(at.host) || (at.host === "gitlab.com" && at.segments[0] !== "api")) return false;
   const path = `/${[...at.segments, at.query.get("sha") ?? ""].join("/")}`.toLowerCase();
-  // These two host the packages of one vendor name, which is not in the address.
+  const ofVersion = versionPattern(e.version);
+  // Vendors whose addresses say less, because everything on the host is theirs.
+  if (at.host === "connect.advancedcustomfields.com") return base === "advanced-custom-fields-pro" && at.query.get("p") === "pro" && ofVersion.test(at.query.get("t") ?? "");
+  // translation/core/6.1/en_GB.zip, translation/plugin/NAME/1.0/en_GB.zip
+  const translation = at.host === "downloads.wordpress.org" ? /^\/translation\/(?:\w+\/)?([\w.-]+)\/([\w.-]+)\/(\w+)\.zip\/$/.exec(path) : null;
+  if (translation !== null) return base === `${translation[1]}-${translation[3]}` && ofVersion.test(translation[2]!);
   const single = (at.host === "ftp.drupal.org" && vendor === "drupal") || (at.host === "downloads.wordpress.org" && vendor.startsWith("wpackagist-"));
   const from = single ? 0 : indexOfWord(path, vendor, 0);
   const named = from < 0 ? -1 : indexOfWord(path, base, from);
   if (named < 0) return false;
   const after = path.slice(named);
-  return versionPattern(e.version).test(after) || (reference !== undefined && reference.length >= 7 && indexOfWord(after, reference.toLowerCase(), 0) >= 0);
+  return ofVersion.test(after) || (reference !== undefined && COMMIT.test(reference) && indexOfWord(after, reference.toLowerCase(), 0) >= 0);
+}
+
+const COMMIT = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/i;
+
+/** Host and path of a repository, as `webAddress` gives them, without the port and what else differs between two ways to write it. */
+export function plainRepository(source: string): string {
+  return source.replace(/^([^/:]+):\d+(?=\/)/, "$1").replace(/\.git\/?$|\/$/, "");
+}
+
+/** The repository whose archive an address downloads, or null when it does not have the form of one. */
+export function archivedRepository(url: string): string | null {
+  const at = readAddress(url);
+  return at === null ? null : (repositoryArchive(at)?.repo ?? null);
 }

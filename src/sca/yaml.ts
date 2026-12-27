@@ -42,16 +42,18 @@ export function parseYaml(source: string): YamlValue {
 
 function toLines(source: string): Line[] {
   const out: Line[] = [];
-  const raw = source.replace(/^\uFEFF/, "").split(/\r?\n/);
+  const raw = source.replace(/^\uFEFF/, "").split(/\r\n|\n|\r/);
   let ended = false;
   for (let n = 0; n < raw.length; n++) {
     const full = raw[n]!;
-    if (/^\s*$/.test(full)) {
+    if (/^[ \t]*$/.test(full)) {
       out.push({ indent: -1, text: "", no: n + 1 });
       continue;
     }
     const indent = full.length - full.trimStart().length;
-    if (full.slice(0, indent).includes("\t")) throw new YamlError(`line ${n + 1}: tabs are not allowed in indentation`);
+    const before = full.slice(0, indent);
+    if (before.includes("\t")) throw new YamlError(`line ${n + 1}: tabs are not allowed in indentation`);
+    if (/[^ ]/.test(before)) throw new YamlError(`line ${n + 1}: only spaces are allowed in indentation`);
     const text = stripComment(full.slice(indent)).trimEnd();
     if (text === "" ) {
       out.push({ indent: -1, text: "", no: n + 1 });
@@ -88,7 +90,7 @@ export function stripComment(s: string): string {
       continue;
     }
     if ((c === '"' || c === "'") && (i === 0 || /[\s:[{,]/.test(s[i - 1]!))) quote = c;
-    else if (c === "#" && (i === 0 || /\s/.test(s[i - 1]!))) return s.slice(0, i);
+    else if (c === "#" && (i === 0 || s[i - 1] === " " || s[i - 1] === "\t")) return s.slice(0, i);
   }
   return s;
 }
@@ -208,14 +210,21 @@ function endOfQuoted(text: string, start: number): number {
 }
 
 function unquoteKey(key: string, no: number): string {
-  if (key.startsWith('"') || key.startsWith("'")) return unquote(key, no);
-  if (key.startsWith("? ")) throw new YamlError(`line ${no}: complex keys are not supported`);
-  return key;
+  const k = key.startsWith('"') || key.startsWith("'") ? unquote(key, no) : plain(key, no);
+  if (k === "<<") throw new YamlError(`line ${no}: merge keys are not supported`);
+  return k;
+}
+
+/** Plain text that YAML would read as something else than text is refused, and not taken for a name nobody knows. */
+function plain(text: string, no: number): string {
+  if (/^[&*!]/.test(text)) throw new YamlError(`line ${no}: anchors, aliases and tags are not supported`);
+  if (/^(?:[?:-]|---)(?:\s|$)/.test(text)) throw new YamlError(`line ${no}: complex keys are not supported`);
+  if (/^[|>%@`,[\]{}]/.test(text)) throw new YamlError(`line ${no}: text cannot start with ${text[0]}`);
+  return text;
 }
 
 function parseInlineValue(rest: string, no: number, st: State, indent: number): YamlValue {
   const c = rest[0];
-  if (c === "&" || c === "*" || c === "!") throw new YamlError(`line ${no}: anchors, aliases and tags are not supported`);
   if (c === "|" || c === ">") return readBlockScalar(st, indent, rest);
   if (c === "{" || c === "[") {
     const p = new FlowParser(rest, no);
@@ -246,30 +255,21 @@ function scalar(text: string, no: number): string | null {
   const t = text.trim();
   if (t.startsWith('"') || t.startsWith("'")) return unquote(t, no);
   if (t === "~" || t === "null" || t === "Null" || t === "NULL") return null;
-  return t;
+  return plain(t, no);
 }
+
+const ESCAPES: Record<string, string> = { "0": "\0", a: "\x07", b: "\b", t: "\t", "\t": "\t", n: "\n", v: "\v", f: "\f", r: "\r", e: "\x1b", " ": " ", '"': '"', "/": "/", "\\": "\\", N: "\x85", _: "\xa0", L: "\u2028", P: "\u2029" };
 
 function unquote(t: string, no: number): string {
   const end = endOfQuoted(t, 0);
   if (end !== t.length - 1) throw new YamlError(`line ${no}: bad quoted string`);
   const body = t.slice(1, -1);
   if (t[0] === "'") return body.replace(/''/g, "'");
-  return body.replace(/\\(u[0-9a-fA-F]{4}|x[0-9a-fA-F]{2}|.)/g, (_m, e: string) => {
-    switch (e[0]) {
-      case "n":
-        return "\n";
-      case "t":
-        return "\t";
-      case "r":
-        return "\r";
-      case "0":
-        return "\0";
-      case "u":
-      case "x":
-        return String.fromCharCode(parseInt(e.slice(1), 16));
-      default:
-        return e;
-    }
+  return body.replace(/\\(x[0-9a-fA-F]{2}|u[0-9a-fA-F]{4}|U[0-9a-fA-F]{8}|[^])/g, (_m, e: string) => {
+    const point = e.length > 1 ? parseInt(e.slice(1), 16) : undefined;
+    const char = point === undefined ? ESCAPES[e] : point <= 0x10ffff ? String.fromCodePoint(point) : undefined;
+    if (char === undefined) throw new YamlError(`line ${no}: unknown escape`);
+    return char;
   });
 }
 
@@ -315,6 +315,7 @@ class FlowParser {
         return out;
       }
       const k = this.value();
+      if (k === "<<") throw this.err("merge keys are not supported");
       this.ws();
       let v: YamlValue = null;
       if (this.s[this.i] === ":") {
@@ -322,6 +323,7 @@ class FlowParser {
         v = this.value();
       }
       if (typeof k !== "string" && k !== null) throw this.err("only scalar keys are supported");
+      if ((k ?? "") in out) throw this.err("duplicate key");
       out[k ?? ""] = v;
       this.ws();
       if (this.s[this.i] === ",") this.i++;

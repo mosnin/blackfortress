@@ -300,7 +300,7 @@ function wrongDownloads(entries: readonly WrongDownload[]): Finding[] {
     const location = { path: w.path, ...(w.line === undefined ? {} : { startLine: w.line }) };
     const known = out.get(fp);
     if (known) {
-      if (w.line !== undefined) known.otherLocations = [...(known.otherLocations ?? []), location];
+      if (w.line !== undefined) (known.otherLocations ??= []).push(location);
       continue;
     }
     const at = shownAddress(w.address);

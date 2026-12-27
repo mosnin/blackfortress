@@ -62,6 +62,8 @@ export interface PackageRef {
   direct?: boolean;
   /** SPDX expression when known. */
   license?: string;
+  /** requirements files: pinned only behind an environment marker, so that some environments do not install it. Additive, optional. */
+  conditional?: true;
   /** Dependency path from a direct dependency, when known: ["express", "body-parser", "qs"]. */
   path?: string[];
   /**

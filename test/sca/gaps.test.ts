@@ -92,7 +92,7 @@ const BROKEN: [string, string, string, RegExp][] = [
   ["yarn 1, entry cut off", "yarn.lock", "# yarn lockfile v1\n\na@^1:\n", /without a readable version/],
   ["berry, future format", "yarn.lock", BERRY.replace("version: 8", "version: 11"), /version 11 is not supported/],
   ["berry, truncated", "yarn.lock", cut(BERRY, '"t@workspace'), /no entry for the project/],
-  ["bun, future format", "bun.lock", BUN.replace("1,", "3,"), /version 3 is not supported/],
+  ["bun, future format", "bun.lock", BUN.replace("1,", "4,"), /version 4 is not supported/],
   ["bun, needed by a package but not listed", "bun.lock", BUN.replace("{}", '{ "dependencies": { "gone": "1" } }'), /does not list \(gone\)/],
   ["bun, emptied", "bun.lock", BUN.replace(/"a": \[.*\],/, ""), /does not list \(a\)/],
   ["poetry, truncated", "poetry.lock", cut(POETRY, "[metadata]"), /metadata section/],

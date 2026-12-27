@@ -11,11 +11,16 @@
 //
 // What an npm lockfile installs is decided by the download URL, not by the
 // version written beside it, so both are read and a difference is a gap.
+//
+// An address of another kind (git, a folder, an archive somewhere) is what it
+// says when somebody asked for it: the key of the entry, a manifest, an
+// override or an installed package. Otherwise the entry is a wrong download.
 
 import type { Ecosystem, PackageRef, SourceFile, UncomparedPackage, UnreadFile } from "../model.js";
 import { isMap, parseYaml, str, type YamlMap, type YamlValue } from "./yaml.js";
 import { isTable, parseToml, type TomlTable, type TomlValue } from "./toml.js";
-import { bareVersion, composerDownload, isPythonArchive, normalizePyPIName, npmDownload, PUBLIC_REGISTRY, pypiDownload, type Release } from "./download.js";
+import { archivedRepository, bareVersion, composerDownload, isPythonArchive, MAX_ADDRESS, MAX_FILE_NAME, normalizePyPIName, npmDownload, plainRepository, PUBLIC_REGISTRY, pypiDownload, pypiFile, type Release } from "./download.js";
+import { posix } from "node:path";
 import { compareSemver, parsePep440, parseSemver } from "./version.js";
 
 export { normalizePyPIName } from "./download.js";
@@ -140,19 +145,19 @@ function dirOf(path: string): string {
 /** Parses every lockfile among `files`. `beside` holds manifests that are not scanned, to compare lockfiles with. */
 export function parseLockfiles(files: SourceFile[], beside: readonly SourceFile[] = []): LockfileParseResult {
   const byPath = new Map([...beside, ...files].map((f) => [f.path, f]));
-  /** Package names below a directory, for lockfiles that leave out the members of their own workspace. */
-  const membersOf = (dir: string): ReadonlySet<string> => {
-    const names = new Set<string>();
+  /** Every package.json below a directory, for lockfiles that leave out the members of their own workspace. */
+  const manifestsBelow = (dir: string): JsonObj[] => {
+    const out: JsonObj[] = [];
     for (const [path, f] of byPath) {
       if (!path.startsWith(dir) || !/(?:^|\/)package\.json$/.test(path)) continue;
       try {
         const j = parseJson(f.read());
-        if (isObj(j) && typeof j["name"] === "string") names.add(j["name"]);
+        if (isObj(j)) out.push(j);
       } catch {
         // Not a manifest anything could install from.
       }
     }
-    return names;
+    return out;
   };
   const included = new Set<string>();
   const prose = new Map<string, ParseOutput>();
@@ -186,7 +191,7 @@ export function parseLockfiles(files: SourceFile[], beside: readonly SourceFile[
     try {
       const text = f.read();
       if (hasConflictMarkers(text)) throw new Error("the file holds merge conflict markers");
-      const out = kind === "requirements" ? parseRequirements(f.path, text, include) : parseLockfile(f.path, text, sibling, () => membersOf(dir));
+      const out = kind === "requirements" ? parseRequirements(f.path, text, include) : parseLockfile(f.path, text, sibling, () => manifestsBelow(dir));
       for (const i of out.includes ?? []) included.add(i);
       if (out.prose) {
         prose.set(f.path, out);
@@ -279,16 +284,19 @@ function cmp(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0;
 }
 
+/** The package.json files of the project a lockfile belongs to. */
+type ManifestsBelow = () => readonly JsonObj[];
+
 /** Parses one lockfile by its file name. Throws on malformed input. */
-export function parseLockfile(path: string, text: string, sibling: SiblingReader = () => undefined, members: () => ReadonlySet<string> = () => new Set()): ParseOutput {
+export function parseLockfile(path: string, text: string, sibling: SiblingReader = () => undefined, manifests: ManifestsBelow = () => []): ParseOutput {
   const kind = lockfileKind(path);
   switch (kind) {
     case "npm":
       return parseNpmLock(path, text, sibling);
     case "pnpm":
-      return parsePnpmLock(path, text);
+      return parsePnpmLock(path, text, sibling);
     case "yarn":
-      return /^__metadata:/m.test(text) ? parseYarnBerry(path, text) : parseYarnV1(path, text, sibling, members);
+      return /^__metadata:/m.test(text) ? parseYarnBerry(path, text) : parseYarnV1(path, text, sibling, manifests);
     case "bun":
       return parseBunLock(path, text);
     case "requirements":
@@ -333,7 +341,7 @@ class Collector {
     private readonly manifest: string,
   ) {}
 
-  add(name: string, version: string, direct?: boolean, path?: string[], license?: string): void {
+  add(name: string, version: string, direct?: boolean, path?: string[], license?: string, conditional?: true): void {
     if (!name || !version) {
       this.unresolved++;
       return;
@@ -342,6 +350,7 @@ class Collector {
     const existing = this.map.get(key);
     if (existing) {
       if (license && existing.license === undefined) existing.license = license;
+      if (!conditional) delete existing.conditional;
       if (direct === true) existing.direct = true;
       else if (direct === false && existing.direct === undefined) existing.direct = false;
       if (!existing.path && path && !existing.direct) existing.path = path;
@@ -351,6 +360,7 @@ class Collector {
     const ref: PackageRef = { ecosystem: this.ecosystem, name, version, manifest: this.manifest };
     if (direct !== undefined) ref.direct = direct;
     if (license) ref.license = license;
+    if (conditional) ref.conditional = true;
     if (path && path.length > 1 && !direct) ref.path = path;
     this.map.set(key, ref);
   }
@@ -359,7 +369,7 @@ class Collector {
   addNpm(name: string, version: string, url: string | undefined, direct?: boolean, path?: string[], within?: string): void {
     this.add(name, version, direct, path);
     const from = registryTarball(url);
-    if (url !== undefined && !npmDownload(url, { name, version })) this.misdirected({ name, version }, url, direct, from ?? undefined, within);
+    if (url !== undefined && !npmDownload(url, { name, version })) this.misdirected({ name, version }, url, { direct, names: from, within });
     if (from) this.compare({ name, version }, from, direct, path);
     else if (url !== undefined && PUBLIC_REGISTRY.test(url)) this.mismatched.push(`${name} ${version} from ${url}`);
   }
@@ -372,9 +382,17 @@ class Collector {
   }
 
   /** Records an entry whose download address does not belong to the release it states. Nothing is known about what it installs. */
-  misdirected(stated: Release, address: string, direct?: boolean, names?: Release, within?: string): void {
-    this.wrong.push({ ecosystem: this.ecosystem, name: stated.name, version: stated.version, address, ...(within === undefined ? {} : { within }), ...(names ? { names } : {}), ...(direct === undefined ? {} : { direct }) });
-    this.uncompared(stated.name, shownAddress(address));
+  misdirected(stated: Release, address: string, more: { direct?: boolean | undefined; names?: Release | null; within?: string | undefined } = {}): void {
+    const within = more.within ?? innerAddress(address) ?? (address.length > MAX_ADDRESS ? address : undefined);
+    const short = address.slice(0, MAX_ADDRESS);
+    this.wrong.push({ ecosystem: this.ecosystem, name: stated.name, version: stated.version, address: short, ...(within === undefined ? {} : { within }), ...(more.names ? { names: more.names } : {}), ...(more.direct === undefined ? {} : { direct: more.direct }) });
+    this.uncompared(stated.name, shownAddress(short));
+  }
+
+  /** The package `asked` for by name in a range is installed from another one. Both count as installed. */
+  replaced(asked: Release, real: Release, more: { direct?: boolean | undefined; within?: string | undefined }): void {
+    this.add(asked.name, asked.version, more.direct);
+    this.misdirected(asked, `npm:${real.name}@${real.version}`, { ...more, names: real });
   }
 
   /** Counts a dependency no advisory can be matched to, and names it when it comes from a git or web address. */
@@ -433,14 +451,74 @@ export function webAddress(source: string | undefined): string | null {
   return scp ? oneLine(`${scp[1]!}/${scp[2]!}`) : null;
 }
 
+/**
+ * What an address field holds, or undefined when it is empty. Package managers
+ * may follow other types too: npm takes ["https://..."] for the address in it.
+ * No registry writes that, so the text returned for one belongs to no release.
+ */
+function addressIn(v: unknown): string | undefined {
+  if (v === undefined || v === null || v === false || v === "") return undefined;
+  return typeof v === "string" ? v : JSON.stringify(v);
+}
+
+/** True for what asks a registry: a range, a tag, or an alias. */
+function isRegistryRef(ref: string): boolean {
+  return ref.startsWith("npm:") || ref.startsWith("catalog:") || !/[/:]/.test(ref);
+}
+
+/** The package an alias such as "npm:real@^1" stands for. */
+function aliased(ref: string): string | undefined {
+  return ref.startsWith("npm:") ? (splitAt(ref.slice(4))?.name ?? (/^[\^~<>=*\d]/.test(ref.slice(4)) ? undefined : ref.slice(4))) : undefined;
+}
+
+/** Host and path of the git repository an address or a short form such as "owner/name" stands for, or null. */
+function repositoryOf(ref: string): string | null {
+  const bare = ref.split("#")[0]!.replace(/^gist:(?:[^/]*\/)?/, "git+https://gist.github.com/");
+  if (/^[\w-][\w.-]*\/[\w.-]+$/.test(bare)) return `github.com/${plainRepository(bare)}`.toLowerCase();
+  const web = /^https?:/i.test(bare);
+  const repo = (web ? archivedRepository(bare) : null) ?? webAddress(bare);
+  if (repo === null) return null;
+  // "host:owner/name" is a path at the host, unless it is a port.
+  const plain = plainRepository(repo.replace(/^([^/:]+):(?!\d+\/)/, "$1/")).toLowerCase();
+  // Of web addresses only those a git client takes.
+  return !web || bare.endsWith(".git") || archivedRepository(bare) !== null || /^(?:www\.)?(?:github\.com|gitlab\.com|bitbucket\.org)\/[^/]+\/[^/]+$/.test(plain) ? plain.replace(/^www\./, "") : null;
+}
+
+const LOCAL_REF = /^(?:file|link|portal|exec):|^\.{0,2}\/|^~\//;
+
+const ABSOLUTE = /^(?:[a-z]+:)?[/~]/;
+
+/** The path a local reference leads to, from the directory `dir` it is written in. Of an absolute one, which a lockfile writes down as a relative one, only the last part stays the same. */
+function localPath(ref: string, dir: string): string {
+  const path = ref.replace(/^[a-z]+:/, "").split(/#|::/)[0]!;
+  return ABSOLUTE.test(ref) ? posix.basename(path) : posix.normalize(posix.join(dir, path));
+}
+
+/** Whether `spec`, as somebody wrote it in `dir`, asks for what `address` in a lockfile leads to. */
+function asksFor(spec: string, address: string, dir = ""): boolean {
+  if (isRegistryRef(spec) || address.length > MAX_ADDRESS) return false;
+  if (spec.split("#")[0] === address.split("#")[0]) return true;
+  if (LOCAL_REF.test(spec) && LOCAL_REF.test(address)) {
+    const [want, got] = [localPath(spec, dir), localPath(address, "")];
+    return want === got || (ABSOLUTE.test(spec) && want === posix.basename(got));
+  }
+  const repo = repositoryOf(spec);
+  return repo !== null && repo === repositoryOf(address);
+}
+
+/** The first address in a list or an object, which stands for all of it. */
+function innerAddress(address: string): string | undefined {
+  return /^[[{]/.test(address) ? /https?:\/\/[^"\\]*/i.exec(address)?.[0] : undefined;
+}
+
 /** An address as a report may show it: without credentials, and short. */
 export function shownAddress(address: string): string {
-  return webAddress(address) ?? oneLine(address.replace(/^[a-z+]+:\/\/[^/]*@/i, "").split(/[?#]/)[0]!);
+  return webAddress(innerAddress(address) ?? address) ?? oneLine(address.replace(/[a-z+]+:\/\/[^/]*@/gi, "").split(/[?#]/)[0]!);
 }
 
 /** The release an npm registry download URL names (".../lodash/-/lodash-4.17.4.tgz"), or null when it does not have that form. */
 export function registryTarball(url: string | undefined): Release | null {
-  if (url === undefined || !/^https?:/i.test(url)) return null;
+  if (url === undefined || url.length > MAX_ADDRESS || !/^https?:/i.test(url)) return null;
   let path: string;
   try {
     path = decodeURIComponent(new URL(url).pathname);
@@ -479,7 +557,7 @@ function parseJson(text: string): Json {
 }
 
 function isSemverVersion(v: string): boolean {
-  return parseSemver(v) !== null && /^\d/.test(v);
+  return v.length <= MAX_FILE_NAME && parseSemver(v) !== null && /^\d/.test(v);
 }
 
 function objKeys(...objs: (Json | undefined)[]): string[] {
@@ -511,26 +589,66 @@ function splitAt(spec: string): { name: string; ref: string } | null {
 
 const DIRECT_SECTIONS = ["dependencies", "devDependencies", "optionalDependencies", "peerDependencies"];
 
-function packageJsonDeps(sibling: SiblingReader, sections: readonly string[] = DIRECT_SECTIONS): Map<string, string> | undefined {
-  const raw = sibling("package.json");
+/** A JSON manifest beside the lockfile or in a folder of its project, when it is there and can be read. */
+function manifestAt(sibling: SiblingReader, path: string): JsonObj | undefined {
+  const raw = sibling(path);
   if (raw === undefined) return undefined;
   try {
     const j = parseJson(raw);
-    if (!isObj(j)) return undefined;
-    const m = new Map<string, string>();
-    for (const k of sections) {
-      const d = j[k];
-      if (isObj(d)) for (const [n, r] of Object.entries(d)) if (typeof r === "string") m.set(n, r);
-    }
-    return m;
+    return isObj(j) ? j : undefined;
   } catch {
     return undefined;
   }
 }
 
+function depsOf(j: Json | undefined, sections: readonly string[] = DIRECT_SECTIONS): Map<string, string> {
+  const m = new Map<string, string>();
+  for (const k of sections) {
+    const d = isObj(j) ? j[k] : undefined;
+    if (isObj(d)) for (const [n, r] of Object.entries(d)) if (typeof r === "string") m.set(n, r);
+  }
+  return m;
+}
+
+function packageJsonDeps(sibling: SiblingReader, sections: readonly string[] = DIRECT_SECTIONS): Map<string, string> | undefined {
+  const j = manifestAt(sibling, "package.json");
+  return j && depsOf(j, sections);
+}
+
+/** What the "overrides" of a package.json put in place of packages, at any depth: {"a": {"b@1": "npm:c@2"}} replaces b. */
+function overridesOf(j: JsonObj | undefined): { name: string; spec: string }[] {
+  const out: { name: string; spec: string }[] = [];
+  const direct = depsOf(j);
+  const visit = (o: Json | undefined, parent: string, depth: number): void => {
+    if (!isObj(o) || depth > 64) return;
+    for (const [key, v] of Object.entries(o)) {
+      const name = key === "." ? parent : (splitAt(key)?.name ?? key);
+      // "$name" stands for what the project itself asks for.
+      if (typeof v === "string") out.push({ name, spec: v.startsWith("$") ? (direct.get(v.slice(1)) ?? v) : v });
+      else visit(v, name, depth + 1);
+    }
+  };
+  visit(j?.["overrides"], "", 0);
+  return out;
+}
+
+/** Whether an override puts `name` in place, by an address that leads to `real` or by its name. */
+function overridden(overrides: readonly { name: string; spec: string }[], name: string, real: string): boolean {
+  return overrides.some((o) => o.name === name && (aliased(o.spec) === real || asksFor(o.spec, real)));
+}
+
 const NON_REGISTRY_REF = /^(file:|link:|portal:|workspace:|git\+|git:|github:|gitlab:|bitbucket:|https?:|ssh:|exec:)/;
 
 // ---------- npm: package-lock.json / npm-shrinkwrap.json ----------
+
+/** The entry npm finds for `name` when it looks from `key`: below it first, then around it. */
+function npmEntry(pkgs: JsonObj, key: string, name: string): string | undefined {
+  for (let dir = key; ; dir = dir.slice(0, Math.max(0, dir.lastIndexOf("/")))) {
+    const at = (dir === "" ? "" : dir + "/") + "node_modules/" + name;
+    if (pkgs[at] !== undefined) return at;
+    if (dir === "") return undefined;
+  }
+}
 
 /**
  * Dependencies of the project, a workspace member or an installed package that
@@ -546,13 +664,46 @@ function npmMissing(pkgs: JsonObj, elsewhere: (dir: string) => boolean): string[
     if (key.startsWith("../") && elsewhere(key.split("/node_modules/")[0]!)) continue;
     const optional = new Set(objKeys(e["optionalDependencies"], e["peerDependencies"]));
     for (const name of objKeys(e["dependencies"], e["devDependencies"])) {
-      if (optional.has(name)) continue;
-      let dir = key;
-      while (pkgs[(dir === "" ? "" : dir + "/") + "node_modules/" + name] === undefined && dir !== "") dir = dir.slice(0, Math.max(0, dir.lastIndexOf("/")));
-      if (pkgs[(dir === "" ? "" : dir + "/") + "node_modules/" + name] === undefined) out.push(name);
+      if (!optional.has(name) && npmEntry(pkgs, key, name) === undefined) out.push(name);
     }
   }
   return out;
+}
+
+/** Somebody who asks for an entry: the specifier, the directory it is written in, and whether that is a manifest of the project. */
+interface Ask {
+  spec: string;
+  dir: string;
+  own: boolean;
+}
+
+/**
+ * Who asks for each entry. What the project asks for is read from its
+ * package.json files, which npm compares the lockfile with. A folder the
+ * lockfile names without such a file asks for nothing. Only for a lockfile
+ * that stands alone its own word is taken.
+ */
+function npmAsks(pkgs: JsonObj, sibling: SiblingReader, alone: boolean): Map<string, Ask[]> {
+  const asks = new Map<string, Ask[]>();
+  const queue: { key: string; deps: Map<string, string>; own: boolean }[] = [];
+  for (const [key, e] of Object.entries(pkgs)) {
+    if (key.includes("node_modules/")) continue;
+    const manifest = alone ? e : manifestAt(sibling, posix.join(key, "package.json"));
+    if (isObj(manifest)) queue.push({ key, deps: depsOf(manifest), own: true });
+  }
+  const seen = new Set(queue.map((q) => q.key));
+  for (const { key, deps, own } of queue) {
+    for (const [name, spec] of deps) {
+      const to = npmEntry(pkgs, key, name);
+      if (to === undefined) continue;
+      const ask = { spec, dir: own ? key : "", own };
+      if (!asks.get(to)?.push(ask)) asks.set(to, [ask]);
+      if (seen.has(to)) continue;
+      seen.add(to);
+      queue.push({ key: to, deps: depsOf(pkgs[to], ["dependencies", "optionalDependencies", "peerDependencies"]), own: false });
+    }
+  }
+  return asks;
 }
 
 function parseNpmLock(path: string, text: string, sibling: SiblingReader): ParseOutput {
@@ -563,6 +714,8 @@ function parseNpmLock(path: string, text: string, sibling: SiblingReader): Parse
   const lv = j["lockfileVersion"];
   if (lv !== undefined) c.version(Number(lv), 1, 3);
   if (!isObj(pkgs) && !isObj(j["dependencies"]) && lv !== 1) throw new Error("no packages section");
+  const manifest = manifestAt(sibling, "package.json");
+  const overrides = overridesOf(manifest);
   if (isObj(pkgs)) {
     if (!isObj(pkgs[""])) c.gap("incomplete: no entry for the project itself");
     c.missing(npmMissing(pkgs, (dir) => sibling(`${dir}/package.json`) !== undefined));
@@ -570,24 +723,22 @@ function parseNpmLock(path: string, text: string, sibling: SiblingReader): Parse
     // for a workspace member. Workspace members' dependencies are direct too;
     // npm hoists them to the root node_modules, so the root prefix takes the
     // union of every member's list.
-    const depsOf = (e: Json | undefined): string[] => (isObj(e) ? objKeys(e["dependencies"], e["devDependencies"], e["optionalDependencies"], e["peerDependencies"]) : []);
     const directByPrefix = new Map<string, Set<string>>();
-    const rootDirect = new Set(depsOf(pkgs[""]));
+    const rootDirect = new Set(depsOf(pkgs[""]).keys());
     for (const [key, e] of Object.entries(pkgs)) {
       if (key === "" || key.includes("node_modules/") || !isObj(e)) continue;
       const ds = depsOf(e);
-      directByPrefix.set(key + "/", new Set(ds));
-      for (const d of ds) rootDirect.add(d);
+      directByPrefix.set(key + "/", new Set(ds.keys()));
+      for (const d of ds.keys()) rootDirect.add(d);
     }
     directByPrefix.set("", rootDirect);
-    // What a manifest in the lockfile asks for by address: such an entry says itself where it comes from.
-    const byAddress = new Set<string>();
-    for (const e of Object.values(pkgs)) {
-      for (const section of isObj(e) ? DIRECT_SECTIONS : []) {
-        const deps = (e as JsonObj)[section];
-        if (isObj(deps)) for (const [n, v] of Object.entries(deps)) if (typeof v === "string" && /^https?:/i.test(v)) byAddress.add(`${n}\u0000${v}`);
-      }
-    }
+    const asks = npmAsks(pkgs, sibling, manifest === undefined);
+    /** What the project asks for decides. Only where it does not ask itself, the installed packages do. */
+    const askers = (key: string): Ask[] => {
+      const all = asks.get(key) ?? [];
+      const own = all.filter((a) => a.own);
+      return own.length > 0 ? own : all;
+    };
     for (const [key, e] of Object.entries(pkgs)) {
       if (key === "" || !isObj(e)) continue;
       const nm = key.lastIndexOf("node_modules/");
@@ -598,12 +749,12 @@ function parseNpmLock(path: string, text: string, sibling: SiblingReader): Parse
       const installName = key.slice(nm + "node_modules/".length);
       const name = jstr(e["name"]) || installName;
       const version = jstr(e["version"]);
-      const resolved = jstr(e["resolved"]) ?? "";
-      if (!version || !isSemverVersion(version) || /^(git|file:|link:|github:)/.test(resolved)) {
+      const resolved = addressIn(e["resolved"]);
+      if (!version || !isSemverVersion(version)) {
         const from = registryTarball(resolved);
         // npm itself leaves the version out of optional and peer entries it did not install.
-        if (version ? !isSemverVersion(version) && !/[:/]/.test(version) : !resolved && e["optional"] !== true && e["peer"] !== true && e["extraneous"] !== true) c.unreadable++;
-        else if (!from) c.skip(name, resolved || version);
+        if (version ? !/[:/]/.test(version) : !resolved && e["optional"] !== true && e["peer"] !== true && e["extraneous"] !== true) c.unreadable++;
+        else if (!from) c.skip(name, resolved ?? version);
         if (from) c.add(from.name, from.version);
         continue;
       }
@@ -611,40 +762,69 @@ function parseNpmLock(path: string, text: string, sibling: SiblingReader): Parse
       const memberDirect = directByPrefix.get(prefix);
       const topLevel = memberDirect !== undefined && !installName.includes("node_modules/");
       const chain = key.startsWith("node_modules/") ? splitNpmNames(key.split("node_modules/").join("/")) : undefined;
-      const archive = !registryTarball(resolved) && byAddress.has(`${installName}\u0000${resolved}`);
-      if (archive) c.uncompared(name, webAddress(resolved));
-      c.addNpm(name, version, archive ? undefined : resolved || undefined, topLevel && memberDirect.has(installName), chain);
+      const direct = topLevel && memberDirect.has(installName);
+      const asked = askers(key);
+      const elsewhere = resolved !== undefined && !npmDownload(resolved, { name, version }) && !registryTarball(resolved);
+      if (elsewhere && (asked.some((a) => asksFor(a.spec, resolved, a.dir)) || overridden(overrides, installName, resolved) || (manifest === undefined && NOT_WEB.test(resolved)))) {
+        // Somebody asked for just that. No advisory says anything about it.
+        if (NOT_WEB.test(resolved)) c.unresolved++;
+        else c.add(name, version, direct, chain);
+        c.uncompared(name, shownAddress(resolved));
+        continue;
+      }
+      if (name !== installName && manifest !== undefined && !elsewhere && asked.length > 0 && !asked.some((a) => aliased(a.spec) === name || !isRegistryRef(a.spec)) && !overridden(overrides, installName, name)) {
+        c.replaced({ name: installName, version }, { name, version }, { direct, within: key });
+      }
+      c.addNpm(name, version, resolved, direct, chain);
     }
-    return c.done();
   }
-  // lockfileVersion 1: nested "dependencies".
-  const pj = packageJsonDeps(sibling);
-  const walk = (deps: Json | undefined, parents: string[], depth: number): void => {
+  // Nested "dependencies": all there is in lockfile version 1, and what npm 6 installs from whatever else the file holds.
+  const twin = isObj(pkgs);
+  const pj = manifest && depsOf(manifest);
+  const walk = (deps: Json | undefined, parents: string[], prefix: string, depth: number): void => {
     if (!isObj(deps)) return;
     if (depth > 64) return c.gap("nested too deep to read");
     for (const [installName, e] of Object.entries(deps)) {
       if (!isObj(e)) continue;
+      const key = `${prefix}node_modules/${installName}`;
+      const main = twin && isObj(pkgs[key]) ? pkgs[key] : undefined;
+      const spec = parents.length === 0 ? pj?.get(installName) : undefined;
+      const written = jstr(e["version"]) ?? "";
       let name = installName;
-      let version = jstr(e["version"]) ?? "";
+      let version = written;
       if (version.startsWith("npm:")) {
         const s = splitAt(version.slice(4));
         if (s) {
           name = s.name;
           version = s.ref;
+          if (spec !== undefined && isRegistryRef(spec) && aliased(spec) !== name && !overridden(overrides, installName, name)) c.replaced({ name: installName, version }, { name, version }, { direct: true, within: written });
         }
       }
       const chain = [...parents, installName];
       const from = registryTarball(version);
       if (from) ({ name, version } = from);
-      if (!isSemverVersion(version) && !/[:/]/.test(version) && e["optional"] !== true) c.unreadable++;
-      else if (!isSemverVersion(version) || /^git/.test(jstr(e["resolved"]) ?? "")) c.skip(name, isSemverVersion(version) ? jstr(e["resolved"]) : version);
-      else c.addNpm(name, version, jstr(e["resolved"]), parents.length === 0 && pj ? pj.has(installName) : parents.length > 0 ? false : undefined, chain);
-      walk(e["dependencies"], chain, depth + 1);
+      const resolved = addressIn(e["resolved"]);
+      const direct = twin ? undefined : parents.length === 0 && pj ? pj.has(installName) : parents.length > 0 ? false : undefined;
+      if (!isSemverVersion(version)) {
+        const stated = main && main["link"] !== true ? { name: jstr(main["name"]) || installName, version: jstr(main["version"]) ?? "" } : undefined;
+        const at = addressIn(main?.["resolved"]);
+        if (!/[:/]/.test(version) && e["optional"] !== true) c.unreadable++;
+        // The other half of the file states a release of the registry.
+        else if (stated && isSemverVersion(stated.version) && (at === undefined || npmDownload(at, stated))) c.misdirected(stated, version);
+        else if (!twin) c.skip(name, version);
+      } else if (resolved !== undefined && !npmDownload(resolved, { name, version }) && !registryTarball(resolved) && ((spec !== undefined && asksFor(spec, resolved)) || overridden(overrides, installName, resolved) || (manifest === undefined && NOT_WEB.test(resolved)))) {
+        c.unresolved += twin ? 0 : 1;
+        c.uncompared(name, shownAddress(resolved));
+      } else c.addNpm(name, version, resolved, direct, twin ? undefined : chain);
+      walk(e["dependencies"], chain, main?.["link"] === true ? `${jstr(main["resolved"]) ?? ""}/` : `${key}/`, depth + 1);
     }
   };
-  walk(j["dependencies"], [], 0);
+  walk(j["dependencies"], [], "", 0);
   return c.done();
 }
+
+/** Git, a file or a folder, in the forms npm and yarn 1 write. */
+const NOT_WEB = /^(?:git(?:\+[a-z]+)?:|git@|ssh:|github:|gitlab:|bitbucket:|gist:|file:|link:)/i;
 
 // ---------- pnpm-lock.yaml (v5 to v9) ----------
 
@@ -693,17 +873,17 @@ export function yamlDocuments(text: string): string[] {
     .filter((d) => /^[^\s#]/m.test(d));
 }
 
-function parsePnpmLock(path: string, text: string): ParseOutput {
+function parsePnpmLock(path: string, text: string, sibling: SiblingReader): ParseOutput {
   const c = new Collector("npm", path);
   const docs = yamlDocuments(text);
   if (docs.length === 0) throw new Error("the file is empty");
-  for (const d of docs) readPnpmDocument(c, d);
+  for (const d of docs) readPnpmDocument(c, d, sibling);
   return c.done();
 }
 
 const PNPM_SECTIONS = ["dependencies", "devDependencies", "optionalDependencies", "configDependencies", "packageManagerDependencies"];
 
-function readPnpmDocument(c: Collector, text: string): void {
+function readPnpmDocument(c: Collector, text: string, sibling: SiblingReader): void {
   const y = parseYaml(text);
   if (!isMap(y)) throw new Error("expected a YAML mapping");
   const lv = str(y["lockfileVersion"]);
@@ -715,29 +895,46 @@ function readPnpmDocument(c: Collector, text: string): void {
   const direct = new Set<string>();
   /** name@version of everything another entry points at. */
   const wanted = new Set<string>();
-  const importerBlocks: YamlMap[] = [];
-  const importers = y["importers"];
-  if (isMap(importers)) for (const v of Object.values(importers)) if (isMap(v)) importerBlocks.push(v);
-  importerBlocks.push(y);
+  const importers = isMap(y["importers"]) ? y["importers"] : undefined;
+  const importerBlocks: [string, YamlMap][] = Object.entries(importers ?? {}).filter((e): e is [string, YamlMap] => isMap(e[1]));
+  importerBlocks.push([".", y]);
+  /** What an importer asks for: written beside the version from lockfile version 6 on, and in a section of its own before. */
+  const specOf = (block: YamlMap, name: string, v: YamlValue): string | undefined => {
+    const spec = isMap(v) ? str(v["specifier"]) : isMap(block["specifiers"]) ? str(block["specifiers"][name]) : undefined;
+    if (!spec?.startsWith("catalog:")) return spec;
+    const catalog = isMap(y["catalogs"]) ? y["catalogs"][spec.slice(8).trim() || "default"] : undefined;
+    const entry = isMap(catalog) ? catalog[name] : undefined;
+    return isMap(entry) ? str(entry["specifier"]) : undefined;
+  };
+  /** Workspace members are linked for a range too. Without importers the lockfile knows only its own project, and the folder itself has to say what it is. */
+  const isMember = (dir: string, name: string): boolean => (importers ? Object.hasOwn(importers, dir) : manifestAt(sibling, posix.join(dir, "package.json"))?.["name"] === name);
   /** The package a dependency value names: "1.0.0", or an alias or path such as "/real/1.0.0" (v5), "/real@1.0.0" (v6), "real@1.0.0" (v9). */
   const target = (name: string, ver: string): string | null => {
     if (/^\d/.test(ver)) return name + "@" + stripPnpmPeers(ver);
     const k = parsePnpmKey(ver, major);
     return k && k.name + "@" + k.version;
   };
-  for (const block of importerBlocks) {
+  for (const [dir, block] of importerBlocks) {
     for (const section of PNPM_SECTIONS) {
       const deps = block[section];
       if (!isMap(deps)) continue;
       for (const [name, v] of Object.entries(deps)) {
         const ver = pnpmDepVersion(v);
         if (!ver) continue;
+        const spec = specOf(block, name, v);
+        const range = spec !== undefined && isRegistryRef(spec) ? spec : undefined;
         if (ver.startsWith("link:") || ver.startsWith("file:")) {
           c.skip();
+          const folder = posix.join(ver.startsWith("link:") ? dir : ".", ver.slice(5));
+          if (range !== undefined && !isMember(folder, name) && !isMember(stripPnpmPeers(folder), name)) c.misdirected({ name, version: range }, ver, { direct: true });
           continue;
         }
         const t = target(name, ver);
         if (t) direct.add(t);
+        if (range === undefined) continue;
+        const real = t && splitAt(t);
+        if (!real) c.misdirected({ name, version: range }, ver, { direct: true });
+        else if (real.name !== name && aliased(range) !== real.name) c.replaced({ name, version: real.ref }, { name: real.name, version: real.ref }, { direct: true, within: ver });
       }
     }
   }
@@ -753,33 +950,43 @@ function readPnpmDocument(c: Collector, text: string): void {
     }
   };
   const listed = new Set<string>();
+  const read = (key: string, entry: YamlValue): void => {
+    const k = parsePnpmKey(key, major);
+    const res = isMap(entry) ? entry["resolution"] : undefined;
+    const resType = isMap(res) ? str(res["type"]) : undefined;
+    const written = isMap(res) ? addressIn(res["tarball"]) : undefined;
+    // Below a registry of one's own, pnpm 7 leaves the registry out.
+    const relative = written !== undefined && !/^(?:[a-z][a-z\d+.-]*:|[[{])/i.test(written);
+    const tarball = relative && URL.canParse(written, "https://registry.invalid/") ? new URL(written, "https://registry.invalid/").href : written;
+    const integrity = isMap(res) ? str(res["integrity"]) : undefined;
+    const name = isMap(entry) ? str(entry["name"]) : undefined;
+    const release = isMap(entry) ? str(entry["version"]) : undefined;
+    if (k) {
+      // The key states a registry release. Anything but its archive is another package: a repository, a folder, a binary.
+      const elsewhere = isMap(res) && Object.keys(res).some((f) => !["integrity", "tarball", "registry"].includes(f)) ? (str(res["repo"]) ?? str(res["directory"]) ?? str(res["url"]) ?? JSON.stringify(res)) : undefined;
+      const isDirect = direct.has(k.name + "@" + k.version);
+      c.addNpm(k.name, k.version, elsewhere ?? tarball, isDirect, undefined, elsewhere === undefined && relative ? written : undefined);
+      // pnpm installs what these two fields say.
+      c.compare(k, { name: name ?? k.name, version: release ?? k.version }, isDirect);
+      return;
+    }
+    // The key of a package from another registry starts with its host (pnpm 7 and older), and the entry names the release.
+    const from = registryTarball(tarball);
+    // An integrity hash without a URL of its own means a registry package.
+    const registry = integrity !== undefined && resType === undefined && (tarball === undefined || (isMap(res) && res["registry"] !== undefined));
+    if (name && release && isSemverVersion(release) && (from || registry)) c.addNpm(name, release, tarball, undefined, undefined, relative ? written : undefined);
+    else if (from) c.add(from.name, from.version);
+    else if (registry) c.unreadable++;
+    else c.skip(name ?? splitAt(key)?.name, tarball ?? (isMap(res) ? str(res["repo"]) : undefined));
+  };
   const pkgs = y["packages"];
   if (isMap(pkgs)) {
     for (const [key, entry] of Object.entries(pkgs)) {
       const k = parsePnpmKey(key, major);
-      const res = isMap(entry) ? entry["resolution"] : undefined;
-      const resType = isMap(res) ? str(res["type"]) : undefined;
-      const tarball = isMap(res) ? str(res["tarball"]) : undefined;
-      const integrity = isMap(res) ? str(res["integrity"]) : undefined;
       if (k) listed.add(k.name + "@" + k.version);
       // From lockfile version 9 on, the dependencies of each package are under "snapshots".
       want(entry);
-      if (k) {
-        // The key states a registry release; a repository or folder under it is another package.
-        const elsewhere = isMap(res) ? (str(res["repo"]) ?? str(res["directory"])) : undefined;
-        c.addNpm(k.name, k.version, tarball ?? elsewhere, direct.has(k.name + "@" + k.version));
-        continue;
-      }
-      // The key of a package from another registry starts with its host (pnpm 7 and older), and the entry names the release.
-      const from = registryTarball(tarball);
-      const name = isMap(entry) ? str(entry["name"]) : undefined;
-      const release = isMap(entry) ? str(entry["version"]) : undefined;
-      // An integrity hash without a URL of its own means a registry package.
-      const registry = integrity !== undefined && resType === undefined && (tarball === undefined || (isMap(res) && res["registry"] !== undefined));
-      if (name && release && isSemverVersion(release) && (from || registry)) c.addNpm(name, release, tarball);
-      else if (from) c.add(from.name, from.version);
-      else if (registry) c.unreadable++;
-      else c.skip(name ?? splitAt(key)?.name, tarball ?? (isMap(res) ? str(res["repo"]) : undefined));
+      read(key, entry);
     }
   }
   const snapshots = y["snapshots"];
@@ -788,6 +995,8 @@ function readPnpmDocument(c: Collector, text: string): void {
       const k = parsePnpmKey(key, major);
       if (k) wanted.add(k.name + "@" + k.version);
       want(entry);
+      // pnpm reads this section and "packages" as one. It writes these fields in the other.
+      if (isMap(entry) && ["resolution", "name", "version"].some((f) => entry[f] !== undefined)) read(key, entry);
     }
   } else if (major >= 9 && listed.size > 0) c.gap("incomplete: the snapshots section is missing");
   c.missing([...wanted].filter((w) => !listed.has(w)));
@@ -796,97 +1005,119 @@ function readPnpmDocument(c: Collector, text: string): void {
 // ---------- yarn.lock v1 ----------
 
 function unquoteYarn(s: string): string {
-  const t = s.trim();
-  return t.length >= 2 && t.startsWith('"') && t.endsWith('"') ? t.slice(1, -1) : t;
+  if (!s.startsWith('"')) return s;
+  try {
+    return String(JSON.parse(s));
+  } catch {
+    return s.slice(1, -1);
+  }
 }
 
-function parseYarnV1(path: string, text: string, sibling: SiblingReader, members: () => ReadonlySet<string>): ParseOutput {
+/** One string as yarn 1 writes it. Its parser takes more: other spacing, colons, several fields on a line. */
+const YARN_WORD = String.raw`(?:"[^"\\]*(?:\\.[^"\\]*)*"|[A-Za-z/.-][^\s",:]*)`;
+const YARN_WORDS = new RegExp(YARN_WORD, "g");
+const YARN_KEY = new RegExp(`^${YARN_WORD}(?:, ${YARN_WORD})*:$`);
+const YARN_FIELD = new RegExp(`^ {2}([A-Za-z]+) (${YARN_WORD})$`);
+const YARN_DEPENDENCY = new RegExp(`^ {4}(${YARN_WORD}) (${YARN_WORD})$`);
+
+function parseYarnV1(path: string, text: string, sibling: SiblingReader, manifests: ManifestsBelow): ParseOutput {
   const c = new Collector("npm", path);
-  const pj = packageJsonDeps(sibling);
-  const lines = text.split(/\r?\n/);
-  let specs: string[] | null = null;
-  let version: string | undefined;
-  let resolved = "";
-  const names = new Set<string>();
+  const root = manifestAt(sibling, "package.json");
+  const pj = root && depsOf(root);
+  const entries: { specs: string[]; version?: string; resolved?: string }[] = [];
+  let entry: (typeof entries)[number] | undefined;
   const wanted = new Set<string>();
-  let last = "";
   let inDeps = false;
-  const flush = (): void => {
-    if (!specs) return;
-    /** Names of the registry packages the entry stands for; yarn lists all the ranges it covers. */
-    const stated = new Set<string>();
-    let readable = false;
+  /** Lines yarn does not write. It may read a field in them that is not seen here. */
+  let odd = /\r(?!\n)/.test(text) ? 1 : 0;
+  for (const line of text.split(/\r?\n/)) {
+    if (line.trim() === "" || line.trimStart().startsWith("#")) continue;
+    if (!/^\s/.test(line)) {
+      inDeps = false;
+      if (!/:\s*$/.test(line)) throw new Error("not a yarn lockfile: an entry line does not end in a colon");
+      if (!YARN_KEY.test(line)) odd++;
+      entry = { specs: (line.match(YARN_WORDS) ?? []).map(unquoteYarn).filter(Boolean) };
+      entries.push(entry);
+      continue;
+    }
+    const field = YARN_FIELD.exec(line);
+    const dependency = inDeps ? YARN_DEPENDENCY.exec(line) : null;
+    if (field && entry) {
+      inDeps = false;
+      if (field[1] === "version" || field[1] === "resolved") entry[field[1]] = unquoteYarn(field[2]!);
+    } else if (/^ {2}(?:dependencies|optionalDependencies):$/.test(line)) inDeps = true;
+    else if (dependency) {
+      wanted.add(unquoteYarn(dependency[1]!));
+    } else odd++;
+  }
+  if (odd > 0) c.gap(`${odd} ${odd === 1 ? "line" : "lines"} in it that yarn does not write`);
+
+  /** What "resolutions" of the project put in place. yarn adds it to the key of the entry it replaces. */
+  const replacements = new Set(depsOf(root, ["resolutions"]).values());
+  const names = new Set<string>();
+  let last = "";
+  for (const { specs, version, resolved } of entries) {
+    /** For each name the key asks for, the registry packages that may stand for it. yarn lists all the ranges an entry covers. */
+    const stated = new Map<string, Map<string, string>>();
+    const addresses: string[] = [];
     let isDirect = false;
-    /** One of the ranges asks for an address, so the entry says itself where it comes from. */
-    let byAddress = false;
+    let readable = false;
     for (const spec of specs) {
       const s = splitAt(spec);
       if (!s) continue;
       readable = true;
       names.add(s.name);
       last = s.name;
-      let ref = s.ref;
-      let n = s.name;
-      if (ref.startsWith("npm:")) {
-        const inner = ref.slice(4);
-        const a = splitAt(inner);
-        if (a) {
-          n = a.name;
-          ref = a.ref;
-        } else if (!/^[\^~<>=*\d]/.test(inner)) n = inner;
-      }
-      if (!NON_REGISTRY_REF.test(ref) && (!ref.includes("/") || ref.startsWith("npm:"))) stated.add(n);
-      else byAddress = true;
+      if (isRegistryRef(s.ref)) {
+        const real = stated.get(s.name) ?? new Map<string, string>();
+        stated.set(s.name, real.set(aliased(s.ref) ?? s.name, s.ref));
+      } else addresses.push(s.ref);
       if (pj && pj.get(s.name) === s.ref) isDirect = true;
     }
-    if (byAddress && (/^(git|file:|github:)/.test(resolved) || /^https?:\/\/codeload\./.test(resolved))) stated.clear();
-    const from = registryTarball(resolved);
     const known = pj ? isDirect : undefined;
-    // An alias in the key can stand beside the ranges it replaces ("a@^1", "a@npm:b@2"): what is installed is the alias.
-    const real = version === undefined ? [] : [...stated].filter((n) => npmDownload(resolved, { name: n, version: version! }));
-    if (real.length > 0) {
-      stated.clear();
-      for (const n of real) stated.add(n);
-    }
-    const archive = byAddress && !from && resolved !== "";
-    if (archive && stated.size > 0) c.uncompared(last, webAddress(resolved));
-    if (!readable || !version || (stated.size > 0 && !isSemverVersion(version))) c.unreadable++;
-    else if (stated.size > 0) for (const n of stated) c.addNpm(n, version, archive ? undefined : resolved || undefined, known);
-    else if (!from) c.skip(last, resolved);
-    if (from && stated.size === 0) c.add(from.name, from.version, known);
-    specs = null;
-    version = undefined;
-    resolved = "";
-  };
-  for (const line of lines) {
-    if (line.trim() === "" || line.trimStart().startsWith("#")) continue;
-    if (!/^\s/.test(line)) {
-      flush();
-      inDeps = false;
-      if (!/:\s*$/.test(line)) throw new Error("not a yarn lockfile: an entry line does not end in a colon");
-      const head = line.replace(/:\s*$/, "");
-      specs = head.split(",").map(unquoteYarn).filter(Boolean);
+    if (!readable || !version || (stated.size > 0 && !isSemverVersion(version))) {
+      c.unreadable++;
       continue;
     }
-    const m = /^ {2}(version|resolved)\s+(.+)$/.exec(line);
-    if (m && specs) {
-      if (m[1] === "version") version = unquoteYarn(m[2]!);
-      else resolved = unquoteYarn(m[2]!);
+    const from = registryTarball(resolved);
+    if (resolved !== undefined && addresses.length > 0 && !addresses.some((a) => asksFor(a, resolved)) && ![...stated.values()].some((real) => [...real.keys()].some((n) => npmDownload(resolved, { name: n, version })))) {
+      // The key gives an address, and it is not this one.
+      c.add(last, version, known);
+      c.misdirected({ name: last, version }, resolved, { direct: known, names: from });
+      continue;
     }
-    if (/^ {2}\S/.test(line)) inDeps = /^ {2}(?:dependencies|optionalDependencies):\s*$/.test(line);
-    else if (inDeps) {
-      const d = /^ {4}("[^"]+"|\S+)\s/.exec(line);
-      if (d) wanted.add(unquoteYarn(d[1]!));
+    if (addresses.length > 0 && !from && resolved !== undefined) {
+      if (NOT_WEB.test(resolved) || stated.size === 0 || /^https?:\/\/codeload\./.test(resolved)) c.skip(last, resolved);
+      else {
+        c.uncompared(last, shownAddress(resolved));
+        for (const real of stated.values()) for (const n of real.keys()) c.add(n, version, known);
+      }
+      continue;
+    }
+    if (stated.size === 0) {
+      if (from) c.add(from.name, from.version, known);
+      else c.skip(last, resolved);
+      continue;
+    }
+    const added = new Set<string>();
+    for (const [name, real] of stated) {
+      // An alias can stand beside the ranges it replaces ("a@^1", "a@npm:b@2"): what is installed is the alias.
+      const got = resolved === undefined ? undefined : [...real.keys()].find((n) => npmDownload(resolved, { name: n, version }));
+      if (root !== undefined && got !== undefined && got !== name && real.has(name) && !replacements.has(real.get(got)!)) c.replaced({ name, version }, { name: got, version }, { direct: known, within: resolved });
+      for (const n of got === undefined ? real.keys() : [got]) {
+        if (added.has(n)) continue;
+        added.add(n);
+        c.addNpm(n, version, resolved, known);
+      }
     }
   }
-  flush();
   // yarn 1 does not list the packages of its own workspace. Without the
   // manifests there is no telling them apart, except that the entries are
   // sorted: in a truncated file, what is missing comes after the last one.
-  for (const [n, ref] of packageJsonDeps(sibling, ["dependencies", "devDependencies"]) ?? []) if (!/^(?:workspace|link|portal):/.test(ref)) wanted.add(n);
+  for (const [n, ref] of depsOf(root, ["dependencies", "devDependencies"])) if (!/^(?:workspace|link|portal):/.test(ref)) wanted.add(n);
   let missing = [...wanted].filter((n) => !names.has(n));
   if (missing.length > 0 && pj) {
-    const own = members();
+    const own = new Set(manifests().map((m) => m["name"]));
     missing = missing.filter((n) => !own.has(n));
   }
   if (pj || missing.every((n) => n > last)) c.missing(missing);
@@ -895,34 +1126,33 @@ function parseYarnV1(path: string, text: string, sibling: SiblingReader, members
 
 // ---------- yarn.lock berry (v2+) ----------
 
-/** `url` is set when the package comes from another place than the registry would say. */
-function berryResolution(res: string, depth = 0): (Release & { url?: string }) | null {
-  const s = splitAt(res);
-  if (!s || depth > 3) return null;
-  if (s.ref.startsWith("npm:")) {
-    const [v, bindings] = s.ref.slice(4).split("::") as [string, string?];
-    const alias = splitAt(v);
-    const url = new URLSearchParams(bindings ?? "").get("__archiveUrl") ?? undefined;
-    return { name: alias?.name ?? s.name, version: alias?.ref ?? v, ...(url === undefined ? {} : { url }) };
-  }
-  if (s.ref.startsWith("patch:")) {
-    const inner = decodeURIComponent(s.ref.slice(6).split("#")[0]!);
-    return berryResolution(inner, depth + 1);
-  }
-  return null;
-}
-
-/** The package a descriptor in the key of an entry asks for: "a@npm:^1", an alias "a@npm:b@^1", or a patch of either. */
-function berryName(descriptor: string, depth = 0): string | null {
-  const s = splitAt(descriptor);
-  if (!s || depth > 3) return null;
-  if (s.ref.startsWith("npm:")) return splitAt(s.ref.slice(4))?.name ?? s.name;
-  if (!s.ref.startsWith("patch:")) return s.name;
+/** Name and reference of a descriptor or a resolution; for a patch, of what it patches. */
+function berryInner(text: string, depth = 0): { name: string; ref: string } | null {
+  const s = splitAt(text);
+  if (!s || depth > 3 || !s.ref.startsWith("patch:")) return depth > 3 ? null : s;
   try {
-    return berryName(decodeURIComponent(s.ref.slice(6).split("#")[0]!), depth + 1);
+    return berryInner(decodeURIComponent(s.ref.slice(6).split("#")[0]!), depth + 1);
   } catch {
     return null;
   }
+}
+
+/** The release a resolution names. `url` is set when the package comes from another place than the registry would say. */
+function berryResolution(res: string): (Release & { url?: string }) | null {
+  const s = berryInner(res);
+  if (!s?.ref.startsWith("npm:")) return null;
+  // Everything after the first "::" is one query string.
+  const cut = s.ref.indexOf("::");
+  const v = s.ref.slice(4, cut < 0 ? undefined : cut);
+  const urls = cut < 0 ? [] : new URLSearchParams(s.ref.slice(cut + 2)).getAll("__archiveUrl");
+  const alias = splitAt(v);
+  return { name: alias?.name ?? s.name, version: alias?.ref ?? v, ...(urls.length === 0 ? {} : { url: urls.length === 1 ? urls[0]! : JSON.stringify(urls) }) };
+}
+
+/** The package a descriptor in the key of an entry asks for: "a@npm:^1", an alias "a@npm:b@^1", or a patch of either. */
+function berryName(descriptor: string): string | null {
+  const s = berryInner(descriptor);
+  return s && ((s.ref.startsWith("npm:") ? splitAt(s.ref.slice(4))?.name : undefined) ?? s.name);
 }
 
 function parseYarnBerry(path: string, text: string): ParseOutput {
@@ -958,10 +1188,20 @@ function parseYarnBerry(path: string, text: string): ParseOutput {
     const descriptors = key.split(",").map((d) => d.trim());
     const isDirect = descriptors.some((d) => directDescriptors.has(d));
     if (!r) {
-      const at = splitAt(res);
+      const at = berryInner(res);
       const from = registryTarball(at?.ref);
+      const asked = descriptors.map((d) => berryInner(d)).filter((d) => d !== null);
+      if (at && version !== undefined && asked.length > 0 && !at.ref.startsWith("workspace:") && !asked.some((d) => asksFor(d.ref, at.ref))) {
+        // The key asks for something else than the resolution leads to.
+        c.add(asked[0]!.name, version, isDirect);
+        c.misdirected({ name: asked[0]!.name, version }, at.ref, { direct: isDirect, names: from, within: res });
+        continue;
+      }
       if (from) c.add(from.name, from.version, isDirect);
-      else if (at) c.skip(at.name, at.ref);
+      else if (at) {
+        c.skip(at.name, at.ref);
+        if (at.ref.startsWith("file:")) c.uncompared(at.name, shownAddress(at.ref));
+      }
       else c.unreadable++;
       continue;
     }
@@ -970,14 +1210,14 @@ function parseYarnBerry(path: string, text: string): ParseOutput {
     if (stated) c.add(r.name, version, isDirect);
     if (!isSemverVersion(r.version) || (version !== undefined && !stated)) c.unreadable++;
     if (!isSemverVersion(r.version)) continue;
-    c.addNpm(r.name, r.version, r.url, isDirect, undefined, res);
+    c.addNpm(r.name, r.version, r.url || undefined, isDirect, undefined, res);
     if (stated) c.compare({ name: r.name, version }, r, isDirect);
-    const asked = descriptors.map(berryName).filter((n) => n !== null);
+    const asked = descriptors.map((d) => berryName(d)).filter((n) => n !== null);
     if (asked.length > 0 && !asked.includes(r.name)) {
       const shown = { name: asked[0]!, version: version ?? r.version };
       c.add(shown.name, shown.version, isDirect);
-      c.misdirected(shown, res, isDirect, r);
-    } else if (stated && r.url === undefined && !sameRelease({ name: r.name, version }, r)) c.misdirected({ name: r.name, version }, res, isDirect, r);
+      c.misdirected(shown, res, { direct: isDirect, names: r });
+    } else if (stated && r.url === undefined && !sameRelease({ name: r.name, version }, r)) c.misdirected({ name: r.name, version }, res, { direct: isDirect, names: r });
   }
   // Every berry lockfile has an entry for the project at its root.
   if (!Object.values(y).some((e) => isMap(e) && /@workspace:\.$/.test(str(e["resolution"]) ?? ""))) c.gap("incomplete: no entry for the project itself");
@@ -999,7 +1239,7 @@ export function stripJsonc(text: string): string {
       out += text.slice(i, j + 1);
       i = j + 1;
     } else if (ch === "/" && text[i + 1] === "/") {
-      while (i < text.length && text[i] !== "\n") i++;
+      while (i < text.length && !/[\n\r\u2028\u2029]/.test(text[i]!)) i++;
     } else if (ch === "/" && text[i + 1] === "*") {
       const end = text.indexOf("*/", i + 2);
       i = end < 0 ? text.length : end + 2;
@@ -1019,48 +1259,91 @@ export function stripJsonc(text: string): string {
   return out;
 }
 
+/** Keys that JSON gives twice at its top level. bun reads the first, JSON.parse the last. */
+function repeatedKeys(json: string): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  let depth = 0;
+  for (const m of json.matchAll(/"[^"\\]*(?:\\.[^"\\]*)*"(\s*:)?|[{}[\]]/g)) {
+    if (m[0] === "{" || m[0] === "[") depth++;
+    else if (m[0] === "}" || m[0] === "]") depth--;
+    else if (depth === 1 && m[1] !== undefined) {
+      const key = String(JSON.parse(m[0].slice(0, -m[1].length)));
+      if (seen.has(key)) out.push(key);
+      seen.add(key);
+    }
+  }
+  return out;
+}
+
 function parseBunLock(path: string, text: string): ParseOutput {
-  const j = parseJson(stripJsonc(text));
+  const json = stripJsonc(text);
+  const j = parseJson(json);
   if (!isObj(j)) throw new Error("expected a JSON object");
   const c = new Collector("npm", path);
-  c.version(Number(j["lockfileVersion"]), 0, 2);
+  c.version(Number(j["lockfileVersion"]), 0, 3);
+  const repeated = repeatedKeys(json);
+  if (repeated.length > 0) c.gap(`it has the section ${oneLine(repeated[0]!)} more than once`);
   const direct = new Set<string>();
   const wanted = new Set<string>();
+  const pkgs = isObj(j["packages"]) ? j["packages"] : {};
+  /** For each entry, the specifiers of those that ask for it. */
+  const asks = new Map<string, string[]>();
+  const ask = (name: string, key: string, spec: string): void => {
+    const catalog = /^catalog:(.*)$/s.exec(spec)?.[1]!.trim();
+    const from = catalog === undefined ? undefined : catalog === "" ? j["catalog"] : isObj(j["catalogs"]) ? j["catalogs"][catalog] : undefined;
+    const real = isObj(from) ? (jstr(from[name]) ?? spec) : spec;
+    if (!asks.get(key)?.push(real)) asks.set(key, [real]);
+  };
   const ws = j["workspaces"];
   if (isObj(ws)) {
     for (const w of Object.values(ws)) {
       if (isObj(w)) for (const k of objKeys(w["dependencies"], w["devDependencies"])) wanted.add(k);
-      if (isObj(w)) for (const k of objKeys(w["dependencies"], w["devDependencies"], w["optionalDependencies"], w["peerDependencies"])) direct.add(k);
+      for (const [k, spec] of depsOf(w)) {
+        direct.add(k);
+        const own = isObj(w) ? `${jstr(w["name"])}/${k}` : k;
+        ask(k, pkgs[own] !== undefined ? own : k, spec);
+      }
     }
   }
-  const pkgs = j["packages"];
   const lost: string[] = [];
-  if (isObj(pkgs)) {
-    for (const [key, e] of Object.entries(pkgs)) {
-      const first = Array.isArray(e) ? jstr(e[0]) : undefined;
-      const s = first ? splitAt(first) : null;
-      const info = Array.isArray(e) ? e.find(isObj) : undefined;
-      // bun looks for a dependency below the package first, then below each package around it.
-      const around = splitNpmNames(key);
-      for (const d of s && info ? objKeys(info["dependencies"]) : []) {
-        if (!around.concat("").some((_, i) => pkgs[[...around.slice(0, i), d].join("/")] !== undefined)) lost.push(d);
-      }
-      const from = registryTarball(s?.ref);
-      if (from) {
-        c.add(from.name, from.version, around.length === 1 && direct.has(key));
-        continue;
-      }
-      if (!s || NON_REGISTRY_REF.test(s.ref) || !isSemverVersion(s.ref)) {
-        if (!s || !/[:/]/.test(s.ref)) c.unreadable++;
-        else c.skip(s.name, s.ref);
-        continue;
-      }
-      const url = Array.isArray(e) ? jstr(e[1]) : undefined;
-      // Empty for the public registry, or else the address of the archive.
-      c.addNpm(s.name, s.ref, url || undefined, around.length === 1 && direct.has(key), around);
+  for (const [key, e] of Object.entries(pkgs)) {
+    const info = Array.isArray(e) ? e.find(isObj) : undefined;
+    // bun looks for a dependency below the package first, then below each package around it.
+    const around = splitNpmNames(key);
+    for (const [d, spec] of Array.isArray(e) && jstr(e[0]) !== undefined ? depsOf(info, ["dependencies"]) : []) {
+      const at = [...around.keys(), around.length].reverse().map((i) => [...around.slice(0, i), d].join("/")).find((k) => pkgs[k] !== undefined);
+      if (at === undefined) lost.push(d);
+      else ask(d, at, spec);
     }
   }
-  c.missing([...[...wanted].filter((n) => !isObj(pkgs) || pkgs[n] === undefined), ...lost]);
+  const overrides = overridesOf(j);
+  for (const [key, e] of Object.entries(pkgs)) {
+    const first = Array.isArray(e) ? jstr(e[0]) : undefined;
+    const s = first ? splitAt(first) : null;
+    const around = splitNpmNames(key);
+    const isDirect = around.length === 1 && direct.has(key);
+    const asked = asks.get(key) ?? [];
+    const name = around.at(-1) ?? key;
+    const isRange = (real: string): boolean => asked.length > 0 && asked.every(isRegistryRef) && !overridden(overrides, name, real);
+    if (s && !isRegistryRef(s.ref) && isRange(s.ref) && !(s.ref.startsWith("workspace:") && isObj(ws) && Object.hasOwn(ws, s.ref.slice(10)))) {
+      c.misdirected({ name, version: asked[0]! }, s.ref, { direct: isDirect, names: registryTarball(s.ref), within: first });
+    }
+    const from = registryTarball(s?.ref);
+    if (from) {
+      c.add(from.name, from.version, isDirect);
+      continue;
+    }
+    if (!s || NON_REGISTRY_REF.test(s.ref) || !isSemverVersion(s.ref)) {
+      if (!s || !/[:/]/.test(s.ref)) c.unreadable++;
+      else c.skip(s.name, s.ref);
+      continue;
+    }
+    if (s.name !== name && isRange(s.name) && !asked.some((a) => aliased(a) === s.name)) c.replaced({ name, version: s.ref }, { name: s.name, version: s.ref }, { direct: isDirect, within: first });
+    // Empty for the public registry, or else the address of the archive.
+    c.addNpm(s.name, s.ref, addressIn((e as Json[])[1]), isDirect, around);
+  }
+  c.missing([...[...wanted].filter((n) => pkgs[n] === undefined), ...lost]);
   return c.done();
 }
 
@@ -1219,7 +1502,8 @@ function readRequirements(c: Collector, path: string, text: string, include: Inc
       else c.unreadable++;
       continue;
     }
-    c.add(normalizePyPIName(m[1]!), m[2]!, true, undefined);
+    // With a marker behind it, only some environments install it.
+    c.add(normalizePyPIName(m[1]!), m[2]!, true, undefined, undefined, req.includes(";") || undefined);
   }
 }
 
@@ -1259,7 +1543,11 @@ function parsePipfileLock(path: string, text: string): ParseOutput {
 
 // ---------- poetry.lock ----------
 
-function pyprojectDirect(sibling: SiblingReader): Set<string> | undefined {
+/**
+ * What a pyproject.toml depends on: for each name, whether all it says is a
+ * range for an index. Undefined when it is not there or cannot be read.
+ */
+function pyprojectDirect(sibling: SiblingReader): Map<string, boolean> | undefined {
   const raw = sibling("pyproject.toml");
   if (raw === undefined) return undefined;
   let t: TomlTable;
@@ -1268,15 +1556,20 @@ function pyprojectDirect(sibling: SiblingReader): Set<string> | undefined {
   } catch {
     return undefined;
   }
-  const out = new Set<string>();
+  const out = new Map<string, boolean>();
+  const add = (name: string, range: boolean): void => {
+    const n = normalizePyPIName(name);
+    out.set(n, range && out.get(n) !== false);
+  };
+  const isRange = (v: TomlValue | undefined): boolean => (Array.isArray(v) ? v.every(isRange) : !isTable(v) || !["git", "hg", "svn", "bzr", "path", "file", "url"].some((k) => v[k] !== undefined));
   const addKeys = (v: TomlValue | undefined): void => {
-    if (isTable(v)) for (const k of Object.keys(v)) if (k.toLowerCase() !== "python") out.add(normalizePyPIName(k));
+    if (isTable(v)) for (const [k, d] of Object.entries(v)) if (k.toLowerCase() !== "python") add(k, isRange(d));
   };
   const addReqs = (v: TomlValue | undefined): void => {
     if (!Array.isArray(v)) return;
     for (const r of v) {
-      const m = typeof r === "string" ? /^\s*([A-Za-z0-9][A-Za-z0-9._-]*)/.exec(r) : null;
-      if (m) out.add(normalizePyPIName(m[1]!));
+      const m = typeof r === "string" ? /^\s*([A-Za-z0-9][A-Za-z0-9._-]*)\s*(?:\[[^\]]*\]\s*)?(@)?/.exec(r) : null;
+      if (m) add(m[1]!, m[2] === undefined);
     }
   };
   const tool = t["tool"];
@@ -1288,11 +1581,8 @@ function pyprojectDirect(sibling: SiblingReader): Set<string> | undefined {
     if (isTable(groups)) for (const g of Object.values(groups)) if (isTable(g)) addKeys(g["dependencies"]);
   }
   const project = t["project"];
-  if (isTable(project)) {
-    addReqs(project["dependencies"]);
-    const opt = project["optional-dependencies"];
-    if (isTable(opt)) for (const v of Object.values(opt)) addReqs(v);
-  }
+  for (const groups of [isTable(project) ? project["optional-dependencies"] : undefined, t["dependency-groups"]]) if (isTable(groups)) for (const v of Object.values(groups)) addReqs(v);
+  if (isTable(project)) addReqs(project["dependencies"]);
   return out;
 }
 
@@ -1333,16 +1623,16 @@ function parsePoetryLock(path: string, text: string, sibling: SiblingReader): Pa
     const version = tstr(p["version"]);
     const src = p["source"];
     const srcType = isTable(src) ? tstr(src["type"]) : undefined;
+    const n = normalizePyPIName(name ?? "");
     if (!name || !version || (srcType && srcType !== "legacy") || !parsePep440(version)) {
-      if (srcType && srcType !== "legacy") c.skip(name, isTable(src) ? tstr(src["url"]) : undefined);
+      if (srcType && srcType !== "legacy") elsewhere(c, { name: n, version }, isTable(src) ? tstr(src["url"]) : undefined, direct?.get(n) === true);
       else c.unreadable++;
       continue;
     }
-    const n = normalizePyPIName(name);
     c.add(n, version, direct ? direct.has(n) : undefined, undefined);
     // A source is the address of an index. An archive there, or a file with an address of its own, has to be this release.
-    const index = isTable(src) ? tstr(src["url"]) : undefined;
-    const files = Array.isArray(p["files"]) ? p["files"].filter(isTable).map((f) => tstr(f["url"])) : [];
+    const index = isTable(src) ? addressIn(src["url"]) : undefined;
+    const files = Array.isArray(p["files"]) ? p["files"].filter(isTable).map((f) => addressIn(f["url"])) : [];
     checkPython(c, { name: n, version }, [index !== undefined && isPythonArchive(index) ? index : undefined, ...files], direct?.has(n));
   }
   return c.done();
@@ -1351,10 +1641,23 @@ function parsePoetryLock(path: string, text: string, sibling: SiblingReader): Pa
 /** Reports the first address among those of one entry that does not belong to its release. */
 function checkPython(c: Collector, stated: Release, addresses: readonly (string | undefined)[], direct?: boolean): void {
   const wrong = addresses.find((a) => a !== undefined && !pypiDownload(a, stated));
-  if (wrong !== undefined) c.misdirected(stated, wrong, direct);
+  if (wrong !== undefined) c.misdirected(stated, wrong, { direct });
+}
+
+/** An entry that says itself that it comes from git, a file or a folder. That holds unless the project asks an index for the package. */
+function elsewhere(c: Collector, stated: { name: string; version: string | undefined }, address: string | undefined, asksIndex: boolean): void {
+  if (asksIndex && stated.name !== "" && address !== undefined) {
+    c.misdirected({ name: stated.name, version: stated.version ?? "" }, address, { direct: true });
+    return;
+  }
+  c.unresolved++;
+  if (address !== undefined) c.uncompared(stated.name, shownAddress(address));
 }
 
 // ---------- uv.lock ----------
+
+/** Where uv says that a package does not come from an index. */
+const UV_ADDRESS = ["git", "url", "path", "directory", "editable", "virtual"];
 
 function parseUvLock(path: string, text: string): ParseOutput {
   const t = parseToml(text);
@@ -1368,10 +1671,25 @@ function parseUvLock(path: string, text: string): ParseOutput {
     if (!Array.isArray(v)) return;
     for (const d of v) if (isTable(d) && typeof d["name"] === "string") direct.add(normalizePyPIName(d["name"]));
   };
+  /** What the members of the project ask for, as uv wrote it down: for each name, whether all of it is a range for an index. */
+  const ranges = new Map<string, boolean>();
+  const requires = (v: TomlValue | undefined): void => {
+    if (!Array.isArray(v)) return;
+    for (const d of v) {
+      const name = isTable(d) ? tstr(d["name"]) : undefined;
+      if (name !== undefined) ranges.set(normalizePyPIName(name), !UV_ADDRESS.some((k) => (d as TomlTable)[k] !== undefined) && ranges.get(normalizePyPIName(name)) !== false);
+    }
+  };
+  requires(isTable(t["manifest"]) ? t["manifest"]["overrides"] : undefined);
   for (const p of pkgs) {
     const src = p["source"];
     if (isTable(src) && (src["editable"] !== undefined || src["virtual"] !== undefined)) {
       haveRoot = true;
+      const metadata = p["metadata"];
+      if (isTable(metadata)) {
+        requires(metadata["requires-dist"]);
+        if (isTable(metadata["requires-dev"])) for (const g of Object.values(metadata["requires-dev"])) requires(g);
+      }
       depNames(p["dependencies"]);
       for (const key of ["optional-dependencies", "dev-dependencies"]) {
         const groups = p[key];
@@ -1384,15 +1702,18 @@ function parseUvLock(path: string, text: string): ParseOutput {
     const version = tstr(p["version"]);
     const src = p["source"];
     const fromRegistry = isTable(src) && src["registry"] !== undefined;
+    const n = normalizePyPIName(name ?? "");
     if (!name || !version || !fromRegistry || !parsePep440(version)) {
       if (fromRegistry || !isTable(src)) c.unreadable++;
-      else c.skip(name, tstr(src["git"]) ?? tstr(src["url"]));
+      else elsewhere(c, { name: n, version }, src["editable"] !== undefined || src["virtual"] !== undefined ? undefined : UV_ADDRESS.map((k) => tstr(src[k])).find((a) => a !== undefined), ranges.get(n) === true);
       continue;
     }
-    const n = normalizePyPIName(name);
     c.add(n, version, haveRoot ? direct.has(n) : undefined, undefined);
     const files = [p["sdist"], ...(Array.isArray(p["wheels"]) ? p["wheels"] : [])].filter(isTable);
-    checkPython(c, { name: n, version }, files.map((f) => tstr(f["url"])), haveRoot ? direct.has(n) : undefined);
+    // An index in a folder gives paths instead of addresses.
+    const path = files.map((f) => addressIn(f["path"])).find((f) => f !== undefined && !pypiFile(f, { name: n, version }));
+    if (path !== undefined) c.misdirected({ name: n, version }, path, { direct: haveRoot ? direct.has(n) : undefined });
+    checkPython(c, { name: n, version }, files.map((f) => addressIn(f["url"])), haveRoot ? direct.has(n) : undefined);
   }
   return c.done();
 }
@@ -1629,7 +1950,21 @@ function parseGemfileLock(path: string, text: string, sibling: SiblingReader): P
 /** Where composer gets a package from: its git repository, or else its archive. */
 function sourceUrl(p: { [key: string]: Json }): string | undefined {
   const at = [p["source"], p["dist"]].find(isObj);
-  return at && jstr(at["url"]);
+  return at && addressIn(at["url"]);
+}
+
+/** Whether a repository has the name of the package, or is where the vendor `drupal` and wpackagist.org keep theirs. */
+function isOwnRepository(repository: string | null, name: string): boolean {
+  const [vendor, base] = name.split("/");
+  if (vendor === "drupal" && repository === `git.drupalcode.org/project/${base}`) return true;
+  if (vendor?.startsWith("wpackagist-") && repository === `${vendor.slice(11)}s.svn.wordpress.org/${base}`) return true;
+  return repository !== null && repository.endsWith(`/${name}`);
+}
+
+/** The addresses of the mirrors composer asks before the address itself. It reads a list and an object alike. */
+function mirrorsOf(at: JsonObj): string[] {
+  const mirrors = at["mirrors"];
+  return mirrors !== null && typeof mirrors === "object" ? Object.values(mirrors).map((m) => (isObj(m) ? addressIn(m["url"]) : addressIn(m)) ?? "a mirror without an address") : [];
 }
 
 /** composer.lock "license": an array of SPDX ids, any of which may be chosen. */
@@ -1644,7 +1979,7 @@ function parseComposerLock(path: string, text: string, sibling: SiblingReader): 
   const j = parseJson(text);
   if (!isObj(j)) throw new Error("expected a JSON object");
   const c = new Collector("Packagist", path);
-  if (!Array.isArray(j["packages"])) throw new Error("no packages section");
+  if (!j["packages"] || typeof j["packages"] !== "object") throw new Error("no packages section");
   let direct: Set<string> | undefined;
   /** Archives composer.json defines a package by. Such an entry says itself where it comes from. */
   const defined = new Set<string>();
@@ -1666,8 +2001,9 @@ function parseComposerLock(path: string, text: string, sibling: SiblingReader): 
   }
   for (const section of ["packages", "packages-dev"]) {
     const list = j[section];
-    if (!Array.isArray(list)) continue;
-    for (const p of list) {
+    if (list === null || typeof list !== "object") continue;
+    // composer takes an object for a list.
+    for (const p of Object.values(list)) {
       if (!isObj(p)) continue;
       const name = jstr(p["name"]);
       let version = jstr(p["version"]);
@@ -1687,16 +2023,18 @@ function parseComposerLock(path: string, text: string, sibling: SiblingReader): 
       c.add(n, version, isDirect, undefined, composerLicense(p["license"]));
       const dist = isObj(p["dist"]) ? p["dist"] : {};
       const source = isObj(p["source"]) ? p["source"] : {};
-      const url = jstr(dist["url"]);
-      // A preferred mirror is asked before the address itself.
-      const mirrors = Array.isArray(dist["mirrors"]) ? dist["mirrors"].filter(isObj).map((m) => jstr(m["url"])) : [];
-      const from = webAddress(jstr(source["url"]));
+      const url = addressIn(dist["url"]);
+      const repository = addressIn(source["url"]);
+      const from = repository === undefined ? null : webAddress(repository);
       const [reference, sourceReference] = [jstr(dist["reference"]), jstr(source["reference"])];
       const byAddress = url !== undefined && defined.has(`${n}\u0000${url}`);
       if (byAddress) c.uncompared(n, webAddress(url));
       const entry = { name: n, version, ...(reference ? { reference } : {}), ...(from === null ? {} : { source: from }), ...(sourceReference ? { sourceReference } : {}) };
-      const wrong = [byAddress ? undefined : url, ...mirrors].find((a) => a && !composerDownload({ ...entry, url: a }));
-      if (wrong) c.misdirected({ name: n, version }, wrong, isDirect);
+      const own = repository === undefined ? null : repositoryOf(repository);
+      const wrong = [byAddress ? undefined : url, ...mirrorsOf(dist)].find((a) => a !== undefined && !composerDownload({ ...entry, url: a })) ?? mirrorsOf(source).find((m) => own === null || repositoryOf(m) !== own);
+      if (wrong !== undefined) c.misdirected({ name: n, version }, wrong, { direct: isDirect });
+      // composer clones the source when it is told to, and when the archive is missing. A repository of another name says nothing about the package.
+      else if (repository !== undefined && !isOwnRepository(own ?? (from && plainRepository(from)), n) && (url === undefined || own === null || archivedRepository(url)?.toLowerCase() !== own)) c.uncompared(n, shownAddress(repository));
     }
   }
   return c.done();
