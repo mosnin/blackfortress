@@ -7,6 +7,7 @@
 import { basename } from "node:path";
 import { affectedVersions, type Finding, type PackageRef, type ScanResult, type Severity } from "../model.js";
 import { canonicalJson, sha256 } from "../hash.js";
+import { isAdvisory } from "../sca/download.js";
 import { purlFor, purlParts } from "./purl.js";
 import { TOOL_DISPLAY_NAME, TOOL_INFORMATION_URI, cweNumbers } from "./util.js";
 
@@ -179,7 +180,7 @@ export function toCycloneDx(r: ScanResult): CycloneDxBom {
   for (const p of r.packages) add(p);
   const vulnerabilities: CdxVulnerability[] = [];
   for (const f of r.findings) {
-    if (f.kind !== "dependency" || !f.package) continue;
+    if (!isAdvisory(f) || !f.package) continue;
     const withPkg = f as Finding & { package: PackageRef };
     for (const p of affectedRefs(withPkg.package)) add(p);
     vulnerabilities.push(vulnerabilityFor(withPkg));

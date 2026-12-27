@@ -10,7 +10,8 @@ import { affectedVersions, type AffectedVersion, type Finding, type FixSuggestio
 import { NOT_READ_RULE_ID, notReadIgnore } from "../policy.js";
 import { fingerprint } from "../fingerprint.js";
 import { sha256 } from "../hash.js";
-import { parseLockfiles, type LockfileParseResult } from "./lockfiles.js";
+import { WRONG_DOWNLOAD_RULE_ID } from "./download.js";
+import { parseLockfiles, shownAddress, webAddress, type LockfileParseResult, type WrongDownload } from "./lockfiles.js";
 import { declaredBeside, findUnlockedManifests, isAsidePath, pinnedByRequirements } from "./manifests.js";
 import { applyMaliciousRemedy } from "./malicious.js";
 import { OsvClient, type OsvClientOptions, type OsvVuln, type VulnLookup } from "./osv.js";
@@ -158,6 +159,7 @@ export async function runSca(ctx: ScanContext, clientOptions: Partial<OsvClientO
     }
   }
 
+  findings.push(...wrongDownloads(parsed.wrongDownloads));
   findings.sort((a, b) => (a.location?.path ?? "").localeCompare(b.location?.path ?? "") || (a.package?.name ?? "").localeCompare(b.package?.name ?? "") || a.ruleId.localeCompare(b.ruleId));
 
   const gaps: string[] = [];
@@ -285,6 +287,45 @@ interface AdvisoryHits {
   id: string;
   rec: OsvVuln | null;
   versions: PackageRef[];
+}
+
+/** One finding per package and address in each lockfile, at the lines that hold the address. */
+function wrongDownloads(entries: readonly WrongDownload[]): Finding[] {
+  const out = new Map<string, Finding>();
+  for (const w of entries) {
+    const packageKey = `${w.ecosystem}/${w.name}`;
+    // The address without its credential and its hash. It is hashed here, so that an ignore covers no later address.
+    const matched = `${w.version} ${w.address.replace(/^([a-z+]+:\/\/)[^/]*@/i, "$1").split("#")[0]!}`;
+    const fp = fingerprint({ kind: "dependency", ruleId: WRONG_DOWNLOAD_RULE_ID, path: w.path, packageKey, matched });
+    const location = { path: w.path, ...(w.line === undefined ? {} : { startLine: w.line }) };
+    const known = out.get(fp);
+    if (known) {
+      if (w.line !== undefined) known.otherLocations = [...(known.otherLocations ?? []), location];
+      continue;
+    }
+    const at = shownAddress(w.address);
+    const host = webAddress(w.address)?.split("/")[0] ?? at;
+    const other = w.names && `${w.names.name} ${w.names.version}`;
+    out.set(fp, {
+      fingerprint: fp,
+      kind: "dependency",
+      ruleId: WRONG_DOWNLOAD_RULE_ID,
+      title: `${w.name}@${w.version}: ${other ? `the lockfile downloads ${other} instead` : "the lockfile downloads something that does not name this release"} (${host})`,
+      description: [
+        `The entry states ${w.name} ${w.version} and has the address ${at}. Package managers follow the address, so ${other ? `${other} gets installed` : "whatever is there gets installed"} while a review shows ${w.name} ${w.version}.`,
+        "Advisories are compared with versions, so nothing is known about what this entry installs, and no finding about the package counts as fixed by it.",
+        "A registry of your own is recognized when its addresses name the package and the version. If this one does not do that, accept it with an ignore that names the path and this rule.",
+      ].join("\n\n"),
+      severity: "high",
+      confidence: 0.9,
+      location,
+      package: { ecosystem: w.ecosystem, name: w.name, version: w.version, manifest: w.path, ...(w.direct === undefined ? {} : { direct: w.direct }) },
+      cwe: ["CWE-829"],
+      fix: { type: "edit", summary: `Find out how the address got into ${w.path}. Then remove the entry and let the package manager write it again from the registry with lifecycle scripts off, or name the address in the manifest if it is meant.`, automatable: false },
+      source: "bf-sca",
+    });
+  }
+  return [...out.values()];
 }
 
 type FixLookup = (p: PackageRef, e: AdvisoryHits) => FixSuggestion;

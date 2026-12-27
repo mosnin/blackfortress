@@ -185,9 +185,10 @@ export interface ScannerCoverage {
    */
   incompleteFiles?: UnreadFile[];
   /**
-   * sca only: packages in a lockfile that come from a git or web address, so
-   * that no advisory was compared with them. They do not make it partial, and
-   * nothing is known about them. Additive, optional.
+   * sca only: packages in a lockfile that come from a git or web address, or
+   * whose download address is not that of the release the entry states, so
+   * that no advisory was compared with what gets installed. They do not make
+   * it partial, and nothing is known about them. Additive, optional.
    */
   notCompared?: UncomparedPackage[];
   filesExamined?: number;

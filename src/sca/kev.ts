@@ -12,6 +12,7 @@ import { join } from "node:path";
 import { sha256 } from "../hash.js";
 import type { ExploitedCatalog, Finding } from "../model.js";
 import { assertNoSymlinkBelow, prepareCacheDir, writeFileNoFollow } from "../safefs.js";
+import { isAdvisory } from "./download.js";
 import { MAX_CLOCK_SKEW_MS } from "./osv.js";
 
 export const DEFAULT_KEV_URL = "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json";
@@ -220,7 +221,7 @@ function cvesOf(f: Finding): string[] {
  * was checked. The catalog is not loaded when no finding has a CVE id.
  */
 export async function markExploited(findings: readonly Finding[], load: () => Promise<KevAnswer>): Promise<{ findings: Finding[]; catalog: ExploitedCatalog }> {
-  const deps = findings.filter((f) => f.kind === "dependency");
+  const deps = findings.filter(isAdvisory);
   const withoutCve = deps.filter((f) => cvesOf(f).length === 0).length;
   const base = { source: "cisa-kev" as const, ...(withoutCve > 0 ? { findingsWithoutCve: withoutCve } : {}) };
   if (deps.length === withoutCve) return { findings: [...findings], catalog: { ...base, status: "not-needed" } };

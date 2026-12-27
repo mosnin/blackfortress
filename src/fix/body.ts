@@ -17,7 +17,7 @@ function code(s: string, max = 160): string {
 const ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,79}$/;
 
 function advisoryLink(id: string): string {
-  if (!ID.test(id)) return code(id);
+  if (!ID.test(id) || id.startsWith("BF-")) return code(id);
   const url = id.startsWith("GHSA-") ? `https://github.com/advisories/${id}` : `https://osv.dev/vulnerability/${encodeURIComponent(id)}`;
   return `[${id}](${url})`;
 }

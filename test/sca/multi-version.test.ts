@@ -46,6 +46,7 @@ function stub(): Promise<Stub> {
   return startStub({ query: (q) => ({ vulns: (hits[`${q.package.name}@${q.version}`] ?? []).map((id) => ({ id })) }), vulns: RECORDS });
 }
 
+const tarball = (name: string, version: string): string => `https://registry.npmjs.org/${name}/-/${name}-${version}.tgz`;
 const npmLock = (copies: Record<string, string>): string =>
   JSON.stringify({
     name: "synthetic",
@@ -53,7 +54,7 @@ const npmLock = (copies: Record<string, string>): string =>
     packages: {
       "": { name: "synthetic", dependencies: { "two-line": "^5.0.0", parent: "^1.0.0" } },
       "node_modules/parent": { version: "1.0.0", resolved: "https://registry.npmjs.org/parent/-/parent-1.0.0.tgz" },
-      ...Object.fromEntries(Object.entries(copies).map(([path, version]) => [path, { version, resolved: `https://registry.npmjs.org/x/-/x-${version}.tgz` }])),
+      ...Object.fromEntries(Object.entries(copies).map(([path, version]) => [path, { version, resolved: tarball(path.slice(path.lastIndexOf("/") + 1), version) }])),
     },
   });
 const NPM = npmLock({ "node_modules/two-line": "5.0.4", "node_modules/parent/node_modules/two-line": "1.1.12" });

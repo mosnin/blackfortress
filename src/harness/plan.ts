@@ -9,6 +9,7 @@
 import { sha256 } from "../hash.js";
 import { affectedVersions, SEVERITY_ORDER, type AffectedVersion, type Finding, type Location, type ScanResult, type Severity } from "../model.js";
 import { POLICY_FILE } from "../policy.js";
+import { isAdvisory } from "../sca/download.js";
 import { compareVersions } from "../sca/version.js";
 import { isMaliciousAdvisory, maliciousFix } from "../sca/malicious.js";
 import { combinedFix, managerFor, upgradeCommands } from "../sca/fix.js";
@@ -52,7 +53,7 @@ export function planFixes(result: ScanResult, root: string): FixPlan[] {
   };
   const byPackage = new Map<string, Finding[]>();
   for (const f of active) {
-    if (f.kind === "dependency" && f.package) {
+    if (isAdvisory(f) && f.package) {
       const key = `${f.package.manifest}\u0000${f.package.ecosystem}\u0000${f.package.name}`;
       const list = byPackage.get(key) ?? [];
       list.push(f);

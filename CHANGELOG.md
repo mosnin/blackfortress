@@ -12,6 +12,7 @@ Now `fail`:
 
 - A known malicious package (an advisory id or alias that starts with `MAL-`) is `critical`. It was `medium`, because such records carry no score. The fix is to remove the package and rotate credentials, never to upgrade.
 - Vulnerable releases that a lockfile hides behind another name or version: npm, pnpm, yarn and bun entries whose download URL names another release are matched under both, and hold the scan.
+- A lockfile entry whose download address does not belong to the package and version it states (`BF-SCA-WRONG-DOWNLOAD`, high): `{"version": "4.17.21", "resolved": "https://files.example.test/old.tgz"}` in package-lock.json, and the same in the lockfiles of pnpm, yarn, bun, uv, poetry and composer. Package managers follow the address, while only the version was compared with advisories. Registries of your own are recognized by the form of their addresses. See `docs/ARCHITECTURE.md` for the forms and for how to accept another one.
 - Vulnerable packages in `gems.locked`, in custom Pipfile categories, and in requirements files with unusual line breaks, quoting or `-r` spelling.
 - Vulnerable packages in lockfiles committed under `vendor`, `dist`, `build`, `target`, `node_modules` or `.venv`. These lockfiles were not read.
 
@@ -56,6 +57,7 @@ Manifests and unpinned requirements in test, example, documentation and template
 ### Fixed
 
 - A carriage return alone ends a line for the code rules. Code after a comment that ended in one was taken for part of the comment.
+- A few lockfile entries no longer hold a scan: an old npm release whose file name has zeros in front of a number, and a yarn 1 entry that an alias in its key replaces.
 - An error in `.blackfortress.json` names the file, not only the setting.
 - A requirement with thousands of spaces in it no longer takes seconds or minutes to read.
 - A `.blackfortress.json` that is a link to a file outside the scanned directory is refused (exit 2). It was read, and an error could quote part of it.

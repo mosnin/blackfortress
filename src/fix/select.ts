@@ -9,6 +9,7 @@ import { posixDirname } from "../harness/util.js";
 import { canonicalJson, sha256 } from "../hash.js";
 import { affectedVersions, SEVERITY_ORDER, severityAtLeast, type Finding, type ScanResult, type Severity } from "../model.js";
 import { comparePriority, priorityOf } from "../priority.js";
+import { isAdvisory } from "../sca/download.js";
 import { managerFor } from "../sca/fix.js";
 import { isMaliciousAdvisory, maliciousFix } from "../sca/malicious.js";
 import { compareSemver, sameLine } from "../sca/version.js";
@@ -82,6 +83,7 @@ export function advisoryRefs(fs: readonly Finding[]): AdvisoryRef[] {
 /** Why one finding cannot be fixed by this tool, or null. */
 function obstacle(f: Finding, allowMajor: boolean): string | null {
   const p = f.package!;
+  if (!isAdvisory(f)) return `${p.manifest}: the entry for ${p.name} ${p.version} downloads something else, and a person has to find out what; no update answers that (${f.ruleId})`;
   const manager = managerFor(p.manifest);
   if (p.ecosystem !== "npm" || (manager !== "npm" && manager !== "pnpm")) return `${p.manifest}: bf fix updates npm and pnpm lockfiles only; see bf fix-plan for the commands to run`;
   if (!isPackageName(p.name)) return `${p.manifest}: the package name has characters npm does not allow`;

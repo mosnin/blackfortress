@@ -13,6 +13,7 @@ import { compareScans, markStatus } from "../baseline.js";
 import { affectedVersions, SCHEMA_VERSION, type Finding, type PackageRef, type ScanResult } from "../model.js";
 import { sortFindings } from "../priority.js";
 import { catalogText } from "../report/util.js";
+import { isAdvisory } from "../sca/download.js";
 import { runScan } from "../scan.js";
 import type { RoutineFindingRef, RoutineOptions, RoutineReport, RoutineVersionChange } from "./types.js";
 import { canonicalJsonLine, documentHashValid, errorMessage, findingPath, findingRef, gitHead, leftOut, mdCell, readJson, sealDocument, settled, writeFileAtomic } from "./util.js";
@@ -88,7 +89,7 @@ function pkgKeys(p: PackageRef): string[] {
 export function newlyPublishedAdvisories(added: readonly Finding[], previous: ScanResult): Finding[] {
   const before = new Set(previous.packages.flatMap(pkgKeys));
   for (const f of previous.findings) if (f.package) for (const k of pkgKeys(f.package)) before.add(k);
-  return added.filter((f) => f.kind === "dependency" && f.package !== undefined && pkgKeys(f.package).every((k) => before.has(k)));
+  return added.filter((f) => isAdvisory(f) && f.package !== undefined && pkgKeys(f.package).every((k) => before.has(k)));
 }
 
 /** The previous scan together with the findings it could not confirm as gone. */

@@ -7,6 +7,7 @@
 
 import type { Finding, ScanResult, Severity } from "../model.js";
 import { POLICY_FILE } from "../policy.js";
+import { isAdvisory } from "../sca/download.js";
 import {
   TOOL_DISPLAY_NAME,
   TOOL_INFORMATION_URI,
@@ -114,7 +115,7 @@ function helpText(f: Finding): string {
 }
 
 function helpUri(f: Finding): string | undefined {
-  if (f.kind !== "dependency") return undefined;
+  if (!isAdvisory(f)) return undefined;
   if (!/^[A-Za-z0-9][A-Za-z0-9._:-]*$/.test(f.ruleId)) return undefined;
   return `https://osv.dev/vulnerability/${f.ruleId}`;
 }
