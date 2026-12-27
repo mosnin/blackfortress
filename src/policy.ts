@@ -63,7 +63,11 @@ export function loadPolicy(root: string): { policy: Policy; source: string | nul
   } catch (e) {
     throw new PolicyError(`${POLICY_FILE} is not valid JSON: ${(e as Error).message}`);
   }
-  return { policy: validatePolicy(parsed), source: POLICY_FILE, raw };
+  try {
+    return { policy: validatePolicy(parsed), source: POLICY_FILE, raw };
+  } catch (e) {
+    throw new PolicyError(`${POLICY_FILE}: ${(e as Error).message}`);
+  }
 }
 
 export function validatePolicy(input: unknown): Policy {

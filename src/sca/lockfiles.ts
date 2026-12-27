@@ -12,7 +12,7 @@
 // What an npm lockfile installs is decided by the download URL, not by the
 // version written beside it, so both are read and a difference is a gap.
 
-import type { Ecosystem, PackageRef, SourceFile, UnreadFile } from "../model.js";
+import type { Ecosystem, PackageRef, SourceFile, UncomparedPackage, UnreadFile } from "../model.js";
 import { isMap, parseYaml, str, type YamlMap, type YamlValue } from "./yaml.js";
 import { isTable, parseToml, type TomlTable, type TomlValue } from "./toml.js";
 import { compareSemver, parsePep440, parseSemver } from "./version.js";
@@ -43,6 +43,8 @@ export interface LockfileParseResult {
   gaps: UnreadFile[];
   /** Registry requirements without an exact version, per requirements file. */
   unpinned: { path: string; names: string[] }[];
+  /** The part of `unresolved` that comes from a git or web address. */
+  notCompared: UncomparedPackage[];
 }
 
 interface ParseOutput {
@@ -52,6 +54,7 @@ interface ParseOutput {
   gaps: { reason: string; path?: string }[];
   /** Registry requirements without an exact version. */
   unpinned: string[];
+  notCompared: Omit<UncomparedPackage, "path">[];
   /** Files this one includes, relative to the scan root. */
   includes?: string[];
   /** A text file that only its directory makes look like a requirements file. */
@@ -132,7 +135,7 @@ export function parseLockfiles(files: SourceFile[], beside: readonly SourceFile[
   };
   const included = new Set<string>();
   const prose = new Map<string, ParseOutput>();
-  const result: LockfileParseResult = { packages: [], errors: [], unresolved: 0, lockfiles: [], gaps: [], unpinned: [] };
+  const result: LockfileParseResult = { packages: [], errors: [], unresolved: 0, lockfiles: [], gaps: [], unpinned: [], notCompared: [] };
   for (const f of files) {
     const kind = lockfileKind(f.path);
     if (!kind) continue;
@@ -172,6 +175,7 @@ export function parseLockfiles(files: SourceFile[], beside: readonly SourceFile[
       for (const p of out.packages) result.packages.push(p);
       result.unresolved += out.unresolved;
       for (const g of out.gaps) result.gaps.push({ path: g.path ?? f.path, reason: g.reason });
+      for (const n of out.notCompared) result.notCompared.push({ path: f.path, ...n });
       if (out.unpinned.length > 0) result.unpinned.push({ path: f.path, names: out.unpinned });
     } catch (e) {
       const why = (e as Error).message;
@@ -269,6 +273,7 @@ class Collector {
   unreadable = 0;
   readonly unpinned: string[] = [];
   readonly includes = new Set<string>();
+  private readonly fromAddress = new Map<string, Omit<UncomparedPackage, "path">>();
   /** Entries that state one release and download another. */
   private readonly mismatched: string[] = [];
   private readonly gaps: { reason: string; path?: string }[] = [];
@@ -314,6 +319,15 @@ class Collector {
     this.mismatched.push(`${stated.name} ${stated.version} is really ${got.name} ${got.version}`);
   }
 
+  /** Counts a dependency no advisory can be matched to, and names it when it comes from a git or web address. */
+  skip(name?: string, source?: string): void {
+    this.unresolved++;
+    const from = webAddress(source);
+    if (from === null) return;
+    const entry = { name: oneLine(name || from), from };
+    this.fromAddress.set(`${entry.name}\u0000${from}`, entry);
+  }
+
   gap(reason: string, path?: string): void {
     this.gaps.push(path === undefined ? { reason } : { reason, path });
   }
@@ -337,8 +351,25 @@ class Collector {
     const wrong = this.mismatched;
     if (wrong.length > 0) this.gap(`${wrong.length} ${wrong.length === 1 ? "entry does" : "entries do"} not download the release it states (${wrong.slice(0, 3).map(oneLine).join(", ")}${wrong.length > 3 ? ", ..." : ""})`);
     if (this.unreadable > 0) this.gap(`${this.unreadable} ${this.unreadable === 1 ? "entry" : "entries"} without a readable version`);
-    return { packages: [...this.map.values()], unresolved: this.unresolved, gaps: this.gaps, unpinned: this.unpinned, includes: [...this.includes] };
+    return { packages: [...this.map.values()], unresolved: this.unresolved, gaps: this.gaps, unpinned: this.unpinned, notCompared: [...this.fromAddress.values()], includes: [...this.includes] };
   }
+}
+
+const HOSTS: Record<string, string> = { github: "github.com", gitlab: "gitlab.com", bitbucket: "bitbucket.org" };
+
+/**
+ * Host and path of a git or web address, without the parts that can hold a
+ * credential (user, query and fragment). Null for a local path and for anything
+ * else that is not an address.
+ */
+export function webAddress(source: string | undefined): string | null {
+  if (source === undefined) return null;
+  const short = /^(github|gitlab|bitbucket):([^\s?#]+)/.exec(source);
+  if (short) return oneLine(`${HOSTS[short[1]!]}/${short[2]!}`);
+  const url = /^(?:(?:git|hg|svn|bzr)\+)?(?:https?|ssh|git):\/\/(?:[^/\s?#]*@)?([^/\s?#@]+\/[^\s?#]*)/i.exec(source);
+  if (url) return oneLine(url[1]!);
+  const scp = /^(?:[\w.-]+@)([\w.-]+):(?!\/\/)([^\s?#]+)/.exec(source);
+  return scp ? oneLine(`${scp[1]!}/${scp[2]!}`) : null;
 }
 
 interface Release {
@@ -502,7 +533,7 @@ function parseNpmLock(path: string, text: string, sibling: SiblingReader): Parse
       if (key === "" || !isObj(e)) continue;
       const nm = key.lastIndexOf("node_modules/");
       if (nm < 0 || e["link"] === true) {
-        c.unresolved++;
+        c.skip();
         continue;
       }
       const installName = key.slice(nm + "node_modules/".length);
@@ -510,10 +541,10 @@ function parseNpmLock(path: string, text: string, sibling: SiblingReader): Parse
       const version = jstr(e["version"]);
       const resolved = jstr(e["resolved"]) ?? "";
       if (!version || !isSemverVersion(version) || /^(git|file:|link:|github:)/.test(resolved)) {
+        const from = registryTarball(resolved);
         // npm itself leaves the version out of optional and peer entries it did not install.
         if (version ? !isSemverVersion(version) && !/[:/]/.test(version) : !resolved && e["optional"] !== true && e["peer"] !== true && e["extraneous"] !== true) c.unreadable++;
-        else c.unresolved++;
-        const from = registryTarball(resolved);
+        else if (!from) c.skip(name, resolved || version);
         if (from) c.add(from.name, from.version);
         continue;
       }
@@ -545,7 +576,7 @@ function parseNpmLock(path: string, text: string, sibling: SiblingReader): Parse
       const from = registryTarball(version);
       if (from) ({ name, version } = from);
       if (!isSemverVersion(version) && !/[:/]/.test(version) && e["optional"] !== true) c.unreadable++;
-      else if (!isSemverVersion(version) || /^git/.test(jstr(e["resolved"]) ?? "")) c.unresolved++;
+      else if (!isSemverVersion(version) || /^git/.test(jstr(e["resolved"]) ?? "")) c.skip(name, isSemverVersion(version) ? jstr(e["resolved"]) : version);
       else c.addNpm(name, version, jstr(e["resolved"]), parents.length === 0 && pj ? pj.has(installName) : parents.length > 0 ? false : undefined, chain);
       walk(e["dependencies"], chain, depth + 1);
     }
@@ -641,7 +672,7 @@ function readPnpmDocument(c: Collector, text: string): void {
         const ver = pnpmDepVersion(v);
         if (!ver) continue;
         if (ver.startsWith("link:") || ver.startsWith("file:")) {
-          c.unresolved++;
+          c.skip();
           continue;
         }
         const t = target(name, ver);
@@ -685,7 +716,7 @@ function readPnpmDocument(c: Collector, text: string): void {
       if (name && release && isSemverVersion(release) && (from || registry)) c.addNpm(name, release, tarball);
       else if (from) c.add(from.name, from.version);
       else if (registry) c.unreadable++;
-      else c.unresolved++;
+      else c.skip(name ?? splitAt(key)?.name, tarball ?? (isMap(res) ? str(res["repo"]) : undefined));
     }
   }
   const snapshots = y["snapshots"];
@@ -747,7 +778,7 @@ function parseYarnV1(path: string, text: string, sibling: SiblingReader, members
     const known = pj ? isDirect : undefined;
     if (!readable || !version || (stated.size > 0 && !isSemverVersion(version))) c.unreadable++;
     else if (stated.size > 0) for (const n of stated) c.addNpm(n, version, resolved || undefined, known);
-    else if (!from) c.unresolved++;
+    else if (!from) c.skip(last, resolved);
     if (from && stated.size === 0) c.add(from.name, from.version, known);
     specs = null;
     version = undefined;
@@ -843,7 +874,7 @@ function parseYarnBerry(path: string, text: string): ParseOutput {
       const at = splitAt(res);
       const from = registryTarball(at?.ref);
       if (from) c.add(from.name, from.version, isDirect);
-      else if (at) c.unresolved++;
+      else if (at) c.skip(at.name, at.ref);
       else c.unreadable++;
       continue;
     }
@@ -928,7 +959,7 @@ function parseBunLock(path: string, text: string): ParseOutput {
       }
       if (!s || NON_REGISTRY_REF.test(s.ref) || !isSemverVersion(s.ref)) {
         if (!s || !/[:/]/.test(s.ref)) c.unreadable++;
-        else c.unresolved++;
+        else c.skip(s.name, s.ref);
         continue;
       }
       const url = Array.isArray(e) ? jstr(e[1]) : undefined;
@@ -1080,22 +1111,30 @@ function readRequirements(c: Collector, path: string, text: string, include: Inc
     if (req === "") {
       const options = pipOptions(line);
       if (options === null) c.gap(`it has an option line that was not understood (${oneLine(line)})`, path);
-      else if (options.some((o) => o.name === "--editable")) c.unresolved++;
+      else for (const o of options.filter((o) => o.name === "--editable")) skipRequirement(c, o.value);
       if (include) follow((options ?? []).filter((o) => o.name === "--requirement").map((o) => o.value), include);
       continue;
     }
-    const m = /^([A-Za-z0-9][A-Za-z0-9._-]*)\s*(\[[^\]]*\])?\s*(===|==)\s*([^\s;,]+)\s*(;.*)?$/.exec(req);
-    if (!m || m[4]!.includes("*") || !parsePep440(m[4]!)) {
+    const m = /^([A-Za-z0-9][A-Za-z0-9._-]*)(?:\s*\[[^\]]*\])?\s*===?\s*([^\s;,]+)\s*(?:;.*)?$/.exec(req);
+    if (!m || m[2]!.includes("*") || !parsePep440(m[2]!)) {
       // Unpinned ranges, URLs and local paths cannot be matched to one version.
-      const range = /^([A-Za-z0-9][A-Za-z0-9._-]*)\s*(?:\[[^\]]*\])?\s*(?:\(?\s*[<>=!~][^;]*)?(?:;.*)?$/.exec(req);
+      const range = /^([A-Za-z0-9][A-Za-z0-9._-]*)(?:\s*\[[^\]]*\])?\s*(?:(?:\(\s*)?[<>=!~][^;]*)?(?:;.*)?$/.exec(req);
       const local = /[/\\]|\s@\s|^[\w.+-]+@|^\.|\.(?:whl|zip|tar\.\w+|tgz)$/i.test(req.split(";")[0]!.trim());
       if (range && !local) c.unpinned.push(normalizePyPIName(range[1]!));
-      if (range || local) c.unresolved++;
+      if (range || local) skipRequirement(c, req);
       else c.unreadable++;
       continue;
     }
-    c.add(normalizePyPIName(m[1]!), m[4]!, true, undefined);
+    c.add(normalizePyPIName(m[1]!), m[2]!, true, undefined);
   }
+}
+
+/** "name @ address", a bare address, or an address that names the package after "#egg=". */
+function skipRequirement(c: Collector, text: string): void {
+  const named = /^([A-Za-z0-9][A-Za-z0-9._-]*)(?:\s*\[[^\]]*\])?\s*@\s*(\S+)/.exec(text);
+  const source = webAddress(text) === null && named ? named[2]! : text;
+  const name = source === text ? /[#&]egg=([A-Za-z0-9][A-Za-z0-9._-]*)/.exec(text)?.[1] : named?.[1];
+  c.skip(name && normalizePyPIName(name), source);
 }
 
 // ---------- Pipfile.lock ----------
@@ -1114,7 +1153,7 @@ function parsePipfileLock(path: string, text: string): ParseOutput {
       if (!isObj(e)) continue;
       const v = jstr(e["version"]);
       if (!v || !v.startsWith("==") || e["git"] !== undefined || e["path"] !== undefined || e["file"] !== undefined) {
-        if (["git", "hg", "svn", "bzr", "path", "file"].some((k) => e[k] !== undefined)) c.unresolved++;
+        if (["git", "hg", "svn", "bzr", "path", "file"].some((k) => e[k] !== undefined)) c.skip(name, jstr(e["git"] ?? e["hg"] ?? e["svn"] ?? e["bzr"] ?? e["file"]));
         else c.unreadable++;
         continue;
       }
@@ -1201,7 +1240,7 @@ function parsePoetryLock(path: string, text: string, sibling: SiblingReader): Pa
     const src = p["source"];
     const srcType = isTable(src) ? tstr(src["type"]) : undefined;
     if (!name || !version || (srcType && srcType !== "legacy") || !parsePep440(version)) {
-      if (srcType && srcType !== "legacy") c.unresolved++;
+      if (srcType && srcType !== "legacy") c.skip(name, isTable(src) ? tstr(src["url"]) : undefined);
       else c.unreadable++;
       continue;
     }
@@ -1243,7 +1282,7 @@ function parseUvLock(path: string, text: string): ParseOutput {
     const fromRegistry = isTable(src) && src["registry"] !== undefined;
     if (!name || !version || !fromRegistry || !parsePep440(version)) {
       if (fromRegistry || !isTable(src)) c.unreadable++;
-      else c.unresolved++;
+      else c.skip(name, tstr(src["git"]) ?? tstr(src["url"]));
       continue;
     }
     const n = normalizePyPIName(name);
@@ -1328,7 +1367,7 @@ function parseGoMod(path: string, text: string, sibling: SiblingReader = () => u
     let version = r.version;
     if (rep) {
       if (!rep.version || isGoLocalPath(rep.mod)) {
-        c.unresolved++;
+        c.skip();
         continue;
       }
       mod = rep.mod;
@@ -1407,7 +1446,7 @@ function parseCargoLock(path: string, text: string, sibling: SiblingReader): Par
     const source = tstr(p["source"]);
     if (!name || !version || !source || !/^(registry|sparse)\+/.test(source) || !isSemverVersion(version)) {
       if (!name || !version || (source && /^(registry|sparse)\+/.test(source))) c.unreadable++;
-      else c.unresolved++;
+      else c.skip(name, source);
       continue;
     }
     c.add(name, version, haveRoot ? direct.has(name) : undefined, undefined);
@@ -1435,7 +1474,8 @@ function platformGems(gemfile: string): Set<string> {
 function parseGemfileLock(path: string, text: string, sibling: SiblingReader): ParseOutput {
   const c = new Collector("RubyGems", path);
   let section = "";
-  const specs: { name: string; version: string; local: boolean }[] = [];
+  const specs: { name: string; version: string; local: boolean; remote?: string }[] = [];
+  let remote: string | undefined;
   const direct = new Set<string>();
   const wanted = new Set<string>();
   let haveDependencies = false;
@@ -1443,14 +1483,16 @@ function parseGemfileLock(path: string, text: string, sibling: SiblingReader): P
     if (!line.trim()) continue;
     if (/^\S/.test(line)) {
       section = line.trim();
+      remote = undefined;
       if (section === "DEPENDENCIES") haveDependencies = true;
       continue;
     }
     if (section === "GEM" || section === "GIT" || section === "PATH" || section === "PLUGIN SOURCE") {
       const m = /^ {4}([^\s(]+) \(([^)]+)\)\s*$/.exec(line);
       const needs = /^ {6}([^\s(!]+)(?: \([^)]*\))?!?\s*$/.exec(line);
-      if (m) specs.push({ name: m[1]!, version: m[2]!, local: section !== "GEM" });
+      if (m) specs.push({ name: m[1]!, version: m[2]!, local: section !== "GEM", ...(remote === undefined ? {} : { remote }) });
       else if (needs) wanted.add(needs[1]!);
+      else if (/^ {2}remote: /.test(line)) remote = line.slice(10).trim();
       else if (!/^ {2}\S/.test(line)) c.unreadable++;
     } else if (section === "DEPENDENCIES") {
       const m = /^ {2}([^\s(!]+)/.exec(line);
@@ -1467,7 +1509,7 @@ function parseGemfileLock(path: string, text: string, sibling: SiblingReader): P
     // Platform-specific gems carry a suffix such as "-x86_64-linux" or "-java".
     const version = s.version.replace(/-[a-z].*$/i, "");
     if (s.local || !/^\d/.test(version)) {
-      if (s.local) c.unresolved++;
+      if (s.local) c.skip(s.name, s.remote);
       else c.unreadable++;
       continue;
     }
@@ -1477,6 +1519,12 @@ function parseGemfileLock(path: string, text: string, sibling: SiblingReader): P
 }
 
 // ---------- composer.lock ----------
+
+/** Where composer gets a package from: its git repository, or else its archive. */
+function sourceUrl(p: { [key: string]: Json }): string | undefined {
+  const at = [p["source"], p["dist"]].find(isObj);
+  return at && jstr(at["url"]);
+}
 
 /** composer.lock "license": an array of SPDX ids, any of which may be chosen. */
 function composerLicense(v: Json | undefined): string | undefined {
@@ -1510,13 +1558,13 @@ function parseComposerLock(path: string, text: string, sibling: SiblingReader): 
       let version = jstr(p["version"]);
       const distType = isObj(p["dist"]) ? jstr(p["dist"]["type"]) : undefined;
       if (!name || !version || /^dev-|-dev$|\.x-dev$/i.test(version) || distType === "path") {
-        if (name && version) c.unresolved++;
+        if (name && version) c.skip(name, sourceUrl(p));
         else c.unreadable++;
         continue;
       }
       version = version.replace(/^v(?=\d)/i, "");
       if (!/^\d/.test(version)) {
-        c.unresolved++;
+        c.skip(name, sourceUrl(p));
         continue;
       }
       c.add(name.toLowerCase(), version, direct ? direct.has(name.toLowerCase()) : undefined, undefined, composerLicense(p["license"]));

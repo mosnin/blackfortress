@@ -3,6 +3,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { scanCode } from "../../src/sast/engine.js";
 import { sastScanner } from "../../src/sast/index.js";
 import type { ScanContext, SourceFile } from "../../src/model.js";
 import { DEFAULT_POLICY } from "../../src/policy.js";
@@ -24,4 +25,11 @@ test("sastScanner.run scans supported files and reports coverage", async () => {
   assert.equal(out.coverage.scanner, "sast");
   assert.equal(out.coverage.status, "ran");
   assert.equal(out.coverage.filesExamined, 2);
+});
+
+test("code after a comment that ends in a lone carriage return is checked", () => {
+  const at = (text: string): number[] => scanCode("src/a.js", text).map((f) => f.location!.startLine!);
+  const code = 'const { exec } = require("child_process"); // note\nexec("ls " + req.query.dir);\n';
+  assert.ok(at(code).includes(2));
+  assert.deepEqual(at(code.replaceAll("\n", "\r")), at(code));
 });

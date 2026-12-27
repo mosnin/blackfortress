@@ -184,6 +184,12 @@ export interface ScannerCoverage {
    * the same was left out when it was last seen. Additive, optional.
    */
   incompleteFiles?: UnreadFile[];
+  /**
+   * sca only: packages in a lockfile that come from a git or web address, so
+   * that no advisory was compared with them. They do not make it partial, and
+   * nothing is known about them. Additive, optional.
+   */
+  notCompared?: UncomparedPackage[];
   filesExamined?: number;
   durationMs?: number;
 }
@@ -295,6 +301,16 @@ export interface UnreadFile {
   reason: string;
   /** Of its text, when it could be read at all, so that a later scan can tell whether it changed. */
   sha256?: string;
+}
+
+/** A dependency no advisory can be matched to, because it does not come from a registry. */
+export interface UncomparedPackage {
+  /** The lockfile that has it, relative to the scan root. */
+  path: string;
+  /** As the lockfile names it, or its address when it has no name there. */
+  name: string;
+  /** Host and path, without user, query or fragment. */
+  from: string;
 }
 
 /** A file that is not scanned, but whose text says whether something went unchecked because of that. */

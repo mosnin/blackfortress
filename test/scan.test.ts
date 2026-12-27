@@ -10,7 +10,7 @@ import { dirname, join } from "node:path";
 import { computeResultSha256 } from "../src/baseline.js";
 import { fingerprint } from "../src/fingerprint.js";
 import type { Finding, PackageRef, ScanContext, Scanner, ScannerOutput } from "../src/model.js";
-import { DEFAULT_POLICY, loadPolicy } from "../src/policy.js";
+import { DEFAULT_POLICY, loadPolicy, PolicyError } from "../src/policy.js";
 import { computeVerdict, dedupeFindings, runScan, runScanners, ScanInputError, type ScanHooks } from "../src/scan.js";
 
 // These scans run online with stand-in scanners; none may ask CISA.
@@ -452,6 +452,15 @@ test("runScan: code and config snippets are redacted like secret snippets", asyn
     assert.ok(!text.includes(token.slice(4, 20)), "token leaked into the result");
     assert.ok(!text.includes("Sup3rS3cretPassw0rdQ"), "password leaked into the result");
     assert.ok(r.findings.some((f) => f.kind === "code" || f.kind === "config"), "the code/config findings still exist");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("an error in the policy names the file it is in", () => {
+  const root = tree({ ".blackfortress.json": JSON.stringify({ ignores: [{ path: "a", reason: "known" }] }) });
+  try {
+    assert.throws(() => loadPolicy(root), (e: Error) => e instanceof PolicyError && /^\.blackfortress\.json: ignores\[0\]\.expires must be/.test(e.message));
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

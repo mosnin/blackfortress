@@ -171,7 +171,7 @@ export async function runSca(ctx: ScanContext, clientOptions: Partial<OsvClientO
   const notes = [...gaps, ...unchecked.notes];
   return {
     findings: applyMaliciousRemedy(findings),
-    coverage: { scanner: "sca", status, ...(gaps.length === 0 ? notRead(unchecked.open) : {}), ...incomplete(unchecked.files), detail: [base, ...notes].join("; "), filesExamined: parsed.lockfiles.length, durationMs: Date.now() - t0 },
+    coverage: { scanner: "sca", status, ...(gaps.length === 0 ? notRead(unchecked.open) : {}), ...incomplete(unchecked.files), ...(parsed.notCompared.length > 0 ? { notCompared: parsed.notCompared } : {}), detail: [base, ...notes].join("; "), filesExamined: parsed.lockfiles.length, durationMs: Date.now() - t0 },
     packages: parsed.packages,
     advisorySource: advisorySource(client, ctx.options.offline),
   };

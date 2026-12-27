@@ -107,6 +107,28 @@ test("scaScanner emits one finding per package and advisory with a shared fix ta
   }
 });
 
+test("a package from a git address is named in the coverage, which it does not make partial", async () => {
+  const stub = await lodashStub();
+  const dir = mkdtempSync(join(tmpdir(), "bf-sca-"));
+  const prev = process.env["BF_OSV_URL"];
+  process.env["BF_OSV_URL"] = stub.url;
+  try {
+    const lock = (resolved?: string) => memFile("package-lock.json", JSON.stringify({ lockfileVersion: 3, packages: { "": {}, "node_modules/lodash": { version: "4.17.15", resolved } } }));
+    const git = await scaScanner.run(ctx([lock("git+ssh://git@github.com/lodash/lodash.git#abc")], dir));
+    assert.equal(git.coverage.status, "ran");
+    assert.deepEqual(git.findings, []);
+    assert.deepEqual(git.coverage.notCompared, [{ path: "package-lock.json", name: "lodash", from: "github.com/lodash/lodash.git" }]);
+    const registry = await scaScanner.run(ctx([lock()], dir));
+    assert.ok(registry.findings.length > 0);
+    assert.equal("notCompared" in registry.coverage, false);
+  } finally {
+    if (prev === undefined) delete process.env["BF_OSV_URL"];
+    else process.env["BF_OSV_URL"] = prev;
+    rmSync(dir, { recursive: true, force: true });
+    await stub.close();
+  }
+});
+
 test("offline without cache is partial and emits no findings", async () => {
   const dir = mkdtempSync(join(tmpdir(), "bf-sca-"));
   try {

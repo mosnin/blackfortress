@@ -79,3 +79,8 @@ test("detectLanguage", () => {
   assert.equal(detectLanguage("run", "#!/usr/bin/env python3"), "python");
   assert.equal(detectLanguage("Makefile", "all:"), null);
 });
+
+test("a carriage return alone ends a line, so it hides nothing behind a comment", () => {
+  const lines = lexLines("a(); // note\reval(x);\r\nb();\rc();\n", "js");
+  assert.deepEqual(lines.map((l) => l.code.trim()), ["a();", "eval(x);", "b();", "c();", ""]);
+});

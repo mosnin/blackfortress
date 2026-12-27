@@ -51,7 +51,8 @@ type Mode = { kind: "code" } | { kind: "block"; end: string } | { kind: "string"
 /** Splits text into lines and lexes each one. */
 export function lexLines(text: string, lang: LexLang): LexedLine[] {
   const spec = SPECS[lang];
-  const lines = text.split(/\r?\n/);
+  // A carriage return alone ends a line for JavaScript and Python too. Taken for part of the line, it hides what follows a comment.
+  const lines = text.split(/\r\n|\n|\r/);
   const out: LexedLine[] = [];
   let mode: Mode = { kind: "code" };
   for (const raw of lines) {

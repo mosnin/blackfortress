@@ -2,7 +2,7 @@
 // Copyright (c) 2026 mosnin
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { lockfileKind, normalizePyPIName, parseLockfiles, parsePnpmKey, stripJsonc } from "../../src/sca/lockfiles.js";
+import { lockfileKind, normalizePyPIName, parseLockfiles, parsePnpmKey, stripJsonc, webAddress } from "../../src/sca/lockfiles.js";
 import { loadFixtureFiles, memFile } from "./helpers.js";
 
 /** "name@version" plus " direct" / " transitive" and a path when known. */
@@ -288,4 +288,43 @@ test("npm workspace members' dependencies are direct", () => {
   assert.equal(d["ms@2.0.0"], true);
   assert.equal(d["minimist@1.2.0"], true);
   assert.equal(d["debug@4.3.4"], false);
+});
+
+test("names the packages of every lockfile that come from a git or web address, and no local ones", () => {
+  const of = (path: string, text: string): string[] => parseLockfiles([memFile(path, text)]).notCompared.map((n) => `${n.path} ${n.name} ${n.from}`);
+  const npm = (entries: object): string => JSON.stringify({ lockfileVersion: 3, packages: { "": {}, ...entries } });
+  assert.deepEqual(of("package-lock.json", npm({ "node_modules/g": { version: "1.0.0", resolved: "git+ssh://git@github.com/o/g.git#abc" }, "packages/w": { version: "1.0.0" }, "node_modules/w": { resolved: "packages/w", link: true }, "node_modules/f": { version: "1.0.0", resolved: "file:f.tgz" } })), ["package-lock.json g github.com/o/g.git"]);
+  assert.deepEqual(of("package-lock.json", JSON.stringify({ lockfileVersion: 1, dependencies: { g: { version: "git+https://github.com/o/g.git#abc" }, h: { version: "github:o/h#abc" } } })), ["package-lock.json g github.com/o/g.git", "package-lock.json h github.com/o/h"]);
+  assert.deepEqual(of("pnpm-lock.yaml", "lockfileVersion: '9.0'\npackages:\n  g@https://codeload.github.com/o/g/tar.gz/abc:\n    resolution: {tarball: https://codeload.github.com/o/g/tar.gz/abc}\n    version: 1.0.0\n  h@git+https://git.example.invalid/h.git#abc:\n    resolution: {commit: abc, repo: https://git.example.invalid/h.git, type: git}\n    version: 1.0.0\nsnapshots: {}\n"), ["pnpm-lock.yaml g codeload.github.com/o/g/tar.gz/abc", "pnpm-lock.yaml h git.example.invalid/h.git"]);
+  assert.deepEqual(of("yarn.lock", '# yarn lockfile v1\n\n"g@git+https://github.com/o/g.git":\n  version "1.0.0"\n  resolved "git+https://github.com/o/g.git#abc"\n'), ["yarn.lock g github.com/o/g.git"]);
+  assert.deepEqual(of("yarn.lock", '__metadata:\n  version: 8\n\n"g@https://github.com/o/g.git":\n  version: 1.0.0\n  resolution: "g@https://github.com/o/g.git#commit=abc"\n\n"t@workspace:.":\n  version: 0.0.0-use.local\n  resolution: "t@workspace:."\n'), ["yarn.lock g github.com/o/g.git"]);
+  assert.deepEqual(of("bun.lock", '{"lockfileVersion": 1, "workspaces": {"": {}}, "packages": {"g": ["g@github:o/g#abc", {}, "o-g-abc"]}}'), ["bun.lock g github.com/o/g"]);
+  assert.deepEqual(of("requirements.txt", "a>=1\n./local\n-e .\nB_b @ https://example.invalid/b.whl\n-e git+ssh://git@example.invalid/c.git@v1#egg=c\ngit+https://example.invalid/d.git\n"), ["requirements.txt b-b example.invalid/b.whl", "requirements.txt c example.invalid/c.git@v1", "requirements.txt example.invalid/d.git example.invalid/d.git"]);
+  assert.deepEqual(of("Pipfile.lock", JSON.stringify({ default: { g: { git: "https://github.com/o/g.git", ref: "abc" }, l: { path: "./l" } } })), ["Pipfile.lock g github.com/o/g.git"]);
+  assert.deepEqual(of("poetry.lock", '[[package]]\nname = "g"\nversion = "1.0.0"\n\n[package.source]\ntype = "git"\nurl = "https://github.com/o/g.git"\n\n[[package]]\nname = "l"\nversion = "1.0.0"\n\n[package.source]\ntype = "directory"\nurl = "../l"\n'), ["poetry.lock g github.com/o/g.git"]);
+  assert.deepEqual(of("uv.lock", 'version = 1\n\n[[package]]\nname = "g"\nversion = "1.0.0"\nsource = { git = "https://github.com/o/g?rev=abc#abc" }\n\n[[package]]\nname = "t"\nversion = "0.1.0"\nsource = { editable = "." }\n'), ["uv.lock g github.com/o/g"]);
+  assert.deepEqual(of("Cargo.lock", 'version = 4\n\n[[package]]\nname = "g"\nversion = "1.0.0"\nsource = "git+https://github.com/o/g?branch=main#abc"\n\n[[package]]\nname = "t"\nversion = "0.1.0"\n'), ["Cargo.lock g github.com/o/g"]);
+  assert.deepEqual(of("Gemfile.lock", "GIT\n  remote: https://github.com/o/g.git\n  revision: abc\n  specs:\n    g (1.0.0)\n\nPATH\n  remote: .\n  specs:\n    l (1.0.0)\n\nGEM\n  remote: https://rubygems.org/\n  specs:\n    a (1.0.0)\n\nDEPENDENCIES\n  g!\n"), ["Gemfile.lock g github.com/o/g.git"]);
+  assert.deepEqual(of("composer.lock", JSON.stringify({ packages: [{ name: "o/g", version: "dev-main", source: { type: "git", url: "https://github.com/o/g.git" } }] })), ["composer.lock o/g github.com/o/g.git"]);
+});
+
+test("an address is kept without the parts that can hold a credential", () => {
+  assert.equal(webAddress("git+https://user:hunter2@example.invalid/o/g.git?token=hunter2#hunter2"), "example.invalid/o/g.git");
+  assert.equal(webAddress("https://hunter2@example.invalid/g.tgz"), "example.invalid/g.tgz");
+  assert.equal(webAddress("git@github.com:o/g.git#abc"), "github.com/o/g.git");
+  for (const local of ["file:../g", "link:../g", "workspace:*", "../g", "/srv/g", ".", "1.0.0", "a@1.0.0"]) assert.equal(webAddress(local), null, local);
+});
+
+test("an entry whose address names a registry release is compared, so it is not listed as uncompared", () => {
+  const entry = { version: "https://registry.npmjs.org/lodash/-/lodash-4.17.15.tgz", resolved: "https://registry.npmjs.org/lodash/-/lodash-4.17.15.tgz" };
+  const r = parseLockfiles([memFile("package-lock.json", JSON.stringify({ lockfileVersion: 3, packages: { "": {}, "node_modules/lodash": entry } }))]);
+  assert.deepEqual(r.packages.map((p) => `${p.name}@${p.version}`), ["lodash@4.17.15"]);
+  assert.deepEqual(r.notCompared, []);
+});
+
+test("a requirement with a long run of spaces is read in linear time", () => {
+  const spaces = " ".repeat(50_000);
+  const before = process.cpuUsage().user;
+  for (const line of [`a${spaces}b`, `a${spaces}[x]${spaces}b`, `a @${spaces}b`]) parseLockfiles([memFile("requirements.txt", `${line}\n`)]);
+  assert.ok(process.cpuUsage().user - before < 2_000_000);
 });
