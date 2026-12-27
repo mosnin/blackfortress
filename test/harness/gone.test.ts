@@ -10,7 +10,8 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { configScanner } from "../../src/config/index.js";
 import { judgeGone, type GoneFinding, type ScanNow } from "../../src/harness/gone.js";
-import { readSnippet, readText, standing } from "../../src/harness/oldline.js";
+import { readSnippet, readText, standing } from "../../src/rules/words.js";
+import { standingLines } from "../../src/harness/oldline.js";
 import { listHistory, HISTORY_DIR, runRoutine } from "../../src/harness/routine.js";
 import type { VerifyResult } from "../../src/harness/types.js";
 import { git } from "../../src/harness/util.js";
@@ -31,7 +32,7 @@ const commit = (root: string, message: string): void => {
 };
 
 /** Scans `before`, applies `change` and verifies the finding of `rule`, against a commit unless `noGit` is set. */
-async function repaired(rule: string, before: Record<string, string>, change: Record<string, string | null>, opts: { noGit?: boolean; committed?: boolean } = {}): Promise<VerifyResult> {
+async function repaired(rule: string, before: Record<string, string>, change: Record<string, string | Buffer | null>, opts: { noGit?: boolean; committed?: boolean } = {}): Promise<VerifyResult> {
   const root = tempRepo(before);
   const outside = tempRepo();
   try {
@@ -42,7 +43,8 @@ async function repaired(rule: string, before: Record<string, string>, change: Re
     const baseline = join(outside, "baseline.json");
     writeFileSync(baseline, JSON.stringify(scan));
     for (const [path, text] of Object.entries(change)) if (text === null) rmSync(join(root, path));
-    else writeFiles(root, { [path]: text });
+    else if (typeof text === "string") writeFiles(root, { [path]: text });
+    else writeFileSync(join(root, path), text);
     if (opts.committed) commit(root, "change");
     return await verifyFix({ root, baseline, baselineSha256: scan.resultSha256, targets: [target[0]!.fingerprint], evidenceRoot: outside, scanHooks: real() });
   } finally {
@@ -104,6 +106,57 @@ test("verify: a report that ended while its line still stands does not pass", { 
   }
 });
 
+test("verify: a line that went where bf does not look, or cannot, does not pass", { skip: !gitAvailable() }, async () => {
+  const large = (text: string): string => `${text}${"// filler\n".repeat(220_000)}`;
+  const moved: [string, Record<string, string | Buffer | null>, RegExp][] = [
+    ["below a directory with the name of bf's own", { "a.js": null, ".blackfortress/x/a.js": EVAL }, /still stands in \.blackfortress\/x\/a\.js/],
+    ["in one further down", { "a.js": null, "lib/.blackfortress/last-scan.json": EVAL }, /still stands in lib\//],
+    ["behind a comment that a line separator ends", { "a.js": `// note\u2028${EVAL}`.replace("eval(", "eval  (") + "'" }, /present|still stands/],
+    ["in UTF-16", { "a.js": null, "a.txt": Buffer.from(`\ufeff${EVAL}`, "utf16le") }, /still stands in a\.txt/],
+    ["in UTF-16 without a mark", { "a.js": null, "a.txt": Buffer.from(EVAL, "utf16le") }, /a\.txt changed and is no text to look for the reported line/],
+    ["in a file that is too large", { "a.js": null, "big.js": large(EVAL) }, /big\.js changed and was too large to look for the reported line/],
+  ];
+  for (const [what, change, why] of moved) {
+    for (const committed of [false, true]) {
+      const r = await repaired("BF-CODE-JS-EVAL", { "a.js": EVAL }, change, { committed });
+      assert.notEqual(r.verdict, "verified", what);
+      assert.match([r.targets[0]!.outcome, ...r.reasons].join("\n"), why, what);
+    }
+  }
+  // A large file that cannot have the line says nothing against the repair.
+  assert.deepEqual(of(await repaired("BF-CODE-JS-EVAL", { "a.js": EVAL }, { "a.js": "module.exports = 1;\n", "big.js": large("ok();\n") })), PASSES);
+});
+
+test("verify: --base-ref names the commit before the change, and the scan result remembers it", { skip: !gitAvailable() }, async () => {
+  const root = tempRepo({ "a.js": EVAL });
+  const outside = tempRepo();
+  try {
+    gitInit(root);
+    const scan = await runScan(root, { failOn: "low" }, real());
+    assert.equal(scan.inputs.gitHead, git(root, ["rev-parse", "HEAD"])!.trim());
+    writeFiles(root, { "a.js": "ok();\n", "b.txt": EVAL });
+    commit(root, "change");
+    const { gitHead: _, ...inputs } = scan.inputs;
+    const verify = (baseline: object, baseRef?: string): Promise<VerifyResult> => {
+      const file = join(outside, "baseline.json");
+      writeFileSync(file, JSON.stringify(baseline));
+      return verifyFix({ root, baseline: file, ...(baseRef ? { baseRef } : {}), evidenceRoot: outside, scanHooks: real() });
+    };
+    assert.equal((await verify(scan)).targets[0]!.outcome, "unconfirmed");
+    // The caller cannot name a later commit to have the line overlooked, nor one that is not there.
+    assert.equal((await verify(scan, "HEAD")).targets[0]!.outcome, "unconfirmed");
+    await assert.rejects(verify(scan, "nope"), /baseRef nope is not a commit of this repository/);
+    // A result that does not say its commit, and one whose commit is gone.
+    for (const old of [{ ...scan, inputs }, { ...scan, inputs: { ...inputs, gitHead: "0".repeat(40) } }]) {
+      assert.equal((await verify(old)).targets[0]!.outcome, "no-longer-reported");
+      assert.equal((await verify(old, "HEAD~1")).targets[0]!.outcome, "unconfirmed");
+    }
+  } finally {
+    cleanup(root);
+    cleanup(outside);
+  }
+});
+
 test("verify: without a commit to compare with, the snippet of the finding speaks for the line", { skip: !gitAvailable() }, async () => {
   const hidden = { "a.js": "/*\n" + EVAL + "*/\n" };
   assert.deepEqual(of(await repaired("BF-CODE-JS-EVAL", { "a.js": EVAL }, hidden, { noGit: true })), HOLDS);
@@ -150,6 +203,23 @@ test("looking for a line is linear in the text", () => {
   assert.ok(time(400_000) < 4000);
 });
 
+test("looking for many lines in a large change ends, and says that it did not look everywhere", { skip: !gitAvailable() }, () => {
+  const root = tempRepo({ "a.js": "x\n" });
+  try {
+    gitInit(root);
+    // Every line has only words that the changed file has too.
+    writeFiles(root, { "a.js": "y\n", "b.js": "a b c d e f g h ".repeat(100_000) });
+    const findings = Array.from({ length: 4000 }, (_, i) => ({ fingerprint: `bf1:${i}`, kind: "code", ruleId: "X", location: { path: "a.js", snippet: `${[...i.toString(8)].map((d) => "abcdefgh"[Number(d)]).join(" ")} a a` } }) as unknown as Finding);
+    const t0 = process.cpuUsage();
+    const why = standingLines(root, "HEAD", findings, true);
+    const t = process.cpuUsage(t0);
+    assert.ok((t.user + t.system) / 1e6 < 60, `${(t.user + t.system) / 1e6} s`);
+    assert.match(why.get("bf1:3999")!, /too large to look for/);
+  } finally {
+    cleanup(root);
+  }
+});
+
 const NPM: PackageRef = { ecosystem: "npm", name: "two", version: "1.0.0", manifest: "package-lock.json" };
 const dep = (over: Partial<GoneFinding> = {}): GoneFinding => ({ kind: "dependency", ruleId: "GHSA-x", source: "bf-sca", package: NPM, ...over });
 const now = (packages: PackageRef[], over: Partial<ScanNow> = {}): ScanNow => ({ packages, findings: [], coverage: [{ scanner: "sca", status: "ran" }], ...over });
@@ -170,6 +240,9 @@ test("fixed is for a package that is installed in another version from an addres
   small(dep({ source: "osv-scanner" }), now([at("1.0.1")]), /osv-scanner found it/);
   assert.equal(judgeGone(dep({ source: "bf-sca,osv-scanner" }), now([at("1.0.1")])).outcome, "fixed");
   small(dep({ package: { ...NPM, ecosystem: "Packagist" } }), now([at("1.0.1", { ecosystem: "Packagist" })]), /names a commit/);
+  const pip = (over: Partial<PackageRef>): PackageRef => ({ ecosystem: "PyPI", name: "two", version: "1.0.1", manifest: "requirements.txt", ...over });
+  small(dep({ package: pip({ version: "1.0.0" }) }), now([pip({ conditional: true })]), /only for some environments/);
+  assert.equal(judgeGone(dep({ package: pip({ version: "1.0.0" }) }), now([pip({ conditional: true }), pip({})])).outcome, "fixed");
   small(dep({ kind: "license" }), now([at("1.0.1")]), /not shown to be allowed/);
   assert.equal(judgeGone(dep(), now([at("1.0.0"), at("1.0.1")])).untouched, true, "an affected copy is still there");
   // The entry of the good version downloads something else.
@@ -253,6 +326,44 @@ test("routine: a line that still stands in a changed file stays open until it go
     r = await run(hooksWith([{ ...sastScanner, run: async () => ({ findings: [], coverage: { scanner: "sast", status: "ran" } }) }, secretsScanner, configScanner]));
     assert.deepEqual([ids(r.noLongerReported), ids(r.unconfirmed)], [["a.js"], []]);
     assert.equal(listHistory(join(root, HISTORY_DIR)).length, 6);
+  } finally {
+    cleanup(root);
+  }
+});
+
+test("routine: a file that is there and not handed to a scanner settles nothing", async () => {
+  const root = tempRepo({ "a.js": EVAL });
+  try {
+    const run = (): ReturnType<typeof runRoutine> => runRoutine({ root, scanHooks: real() });
+    assert.equal((await run()).added.length, 1);
+    writeFiles(root, { "a.js": "ok();\n", ".blackfortress.json": JSON.stringify({ exclude: ["a.js"] }) });
+    const r = await run();
+    assert.deepEqual([r.fixed.length, r.noLongerReported?.length, r.unconfirmed?.length], [0, 0, 1]);
+  } finally {
+    cleanup(root);
+  }
+});
+
+test("a pin behind a marker is one only as long as no scanner saw it without", async () => {
+  const root = tempRepo();
+  try {
+    const pin: PackageRef = { ecosystem: "PyPI", name: "two", version: "1.0.0", manifest: "requirements.txt" };
+    const of = async (...packages: PackageRef[]): Promise<(true | undefined)[]> => (await runScan(root, {}, hooksWith([stubSca({ packages, advisories: [] })]))).packages.map((p) => p.conditional);
+    assert.deepEqual(await of({ ...pin, conditional: true }), [true]);
+    assert.deepEqual(await of({ ...pin, conditional: true }, pin), [undefined]);
+    assert.deepEqual(await of(pin, { ...pin, conditional: true }), [undefined]);
+  } finally {
+    cleanup(root);
+  }
+});
+
+test("the further lines of a finding are redacted like its snippet", async () => {
+  const root = tempRepo({ "a.js": `app.use(cors({\n  origin: "*",\n  credentials: true, api_key: "${KEY}",\n}));\n` });
+  try {
+    const scan = await runScan(root, {}, real());
+    const rests = scan.findings.find((f) => f.ruleId === "BF-CODE-JS-CORS-CREDENTIALS")!.location!.restsOn!;
+    assert.match(rests[0]!, /^credentials: true, api_key: /);
+    assert.ok(!JSON.stringify(scan).includes(KEY));
   } finally {
     cleanup(root);
   }

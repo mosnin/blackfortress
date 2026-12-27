@@ -84,3 +84,10 @@ test("a carriage return alone ends a line, so it hides nothing behind a comment"
   const lines = lexLines("a(); // note\reval(x);\r\nb();\rc();\n", "js");
   assert.deepEqual(lines.map((l) => l.code.trim()), ["a();", "eval(x);", "b();", "c();", ""]);
 });
+
+test("a line separator ends a line comment in JavaScript, and nothing in other languages", () => {
+  for (const sep of ["\u2028", "\u2029"]) {
+    assert.equal(lexLines(`a(); // note${sep}eval(x); // more${sep}b();`, "js")[0]!.code.replace(/\s+/g, " "), "a(); eval(x); b();");
+    assert.equal(lexLines(`a() # note${sep}eval(x)`, "python")[0]!.code.trim(), "a()");
+  }
+});

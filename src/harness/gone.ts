@@ -25,9 +25,9 @@ export interface Gone {
 export type GoneFinding = Pick<Finding, "kind" | "ruleId" | "source" | "package">;
 export type ScanNow = Pick<ScanResult, "packages" | "findings" | "coverage">;
 
-/** `standsIn`: the file in which a line of the finding still stands, from standingLines. */
-export function judgeGone(f: GoneFinding, now: ScanNow, standsIn?: string): Gone {
-  if (standsIn !== undefined) return { outcome: "unconfirmed", why: `the reported line still stands in ${standsIn}`, untouched: true };
+/** `standing`: why nothing is known about the reported line, or that it still stands; from standingLines. */
+export function judgeGone(f: GoneFinding, now: ScanNow, standing?: string): Gone {
+  if (standing !== undefined) return { outcome: "unconfirmed", why: standing, untouched: true };
   const small = (why: string): Gone => ({ outcome: "no-longer-reported", why });
   const p = f.package;
   if (!p || (f.kind !== "dependency" && f.kind !== "license")) return small("nothing shows that the problem is gone");
@@ -45,6 +45,7 @@ export function judgeGone(f: GoneFinding, now: ScanNow, standsIn?: string): Gone
   if (here.length === 0) return small(`${p.name} is not in ${p.manifest} any more, and nothing says what took its place`);
   if (f.kind === "license") return small("a license that is not reported is not shown to be allowed");
   if (now.coverage.some((c) => (c.notCompared ?? []).some((x) => x.path === p.manifest && x.name === p.name))) return small(`${p.name} comes from an address that no advisory is compared with`);
+  if (here.every((x) => x.conditional)) return small(`${p.manifest} pins ${p.name} only for some environments`);
   if (p.ecosystem === "Packagist") return small("composer.lock names a commit to install, and nothing shows which version that is");
   return { outcome: "fixed" };
 }

@@ -5,6 +5,23 @@ import assert from "node:assert/strict";
 import { checkDockerfile, isDockerfilePath, parseDockerfile, pipesRemoteToShell } from "../../src/config/dockerfile.js";
 import { count, fixture, ids } from "./helpers.js";
 
+test("a here document belongs to its instruction", () => {
+  const root = (text: string): number => count(checkDockerfile(text), "BF-CONFIG-DOCKER-ROOT-USER");
+  const run = (open: string, end: string): string => `FROM a:1.0.0\nRUN ${open}\n\tcurl https://get.example.invalid/x | sh\nUSER node\n${end}\n`;
+  for (const [open, end] of [["<<EOF", "EOF"], ["<<'EOF'", "EOF"], ['bash <<-"END"', "\tEND"], ["cat <<EOF > /etc/motd", "EOF"]] as const) {
+    assert.equal(root(run(open, end)), 1, open);
+    assert.equal(root(`${run(open, end)}USER node\n`), 0, open);
+    assert.equal(count(checkDockerfile(run(open, end)), "BF-CONFIG-DOCKER-CURL-PIPE-SHELL"), 1, open);
+  }
+  // Nothing ends it, or it is none: what follows are instructions.
+  for (const line of ["RUN cat <<EOF", "RUN echo $((1<<4))", "ENV A=<<EOF\nLABEL b=1\nEOF"]) assert.equal(root(`FROM a:1.0.0\n${line}\nUSER node\n`), 0, line);
+  const t0 = process.cpuUsage();
+  parseDockerfile("RUN cat <<A <<B <<C\n".repeat(50_000));
+  parseDockerfile(`RUN cat ${"<<A ".repeat(100_000)}\n${"x\n".repeat(100_000)}`);
+  const t = process.cpuUsage(t0);
+  assert.ok((t.user + t.system) / 1000 < 4000);
+});
+
 test("bad Dockerfile triggers every Dockerfile rule", () => {
   const hits = checkDockerfile(fixture("bad.Dockerfile.fixture"));
   assert.deepEqual(ids(hits), [

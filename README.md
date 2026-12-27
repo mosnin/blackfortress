@@ -1,6 +1,6 @@
 # BlackFortress
 
-BlackFortress is a security scanner and fix harness for software written by coding agents. It finds vulnerable dependencies, exposed secrets, risky code, misconfigured CI and infrastructure, and license conflicts. It proposes fixes, and it proves each fix with a re-scan against a pinned baseline. It runs locally, in CI, on a schedule, and as an MCP server that agents call.
+BlackFortress is a security scanner and fix harness for software written by coding agents. It finds vulnerable dependencies, exposed secrets, risky code, misconfigured CI and infrastructure, and license conflicts. It proposes fixes, and it checks each fix with a re-scan against a pinned baseline. It runs locally, in CI, on a schedule, and as an MCP server that agents call.
 
 - Written in TypeScript for Node 22, with zero runtime dependencies.
 - MIT licensed. Written from public specifications; see [PROVENANCE.md](PROVENANCE.md).

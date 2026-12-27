@@ -212,6 +212,7 @@ const JS_RULES: CodeRule[] = [
     languages: ["js"],
     trigger: /\borigin\s*:\s*(?:['"]\*['"]|true\b)|\b(?:set|setHeader|header)\s*\(\s*['"]Access-Control-Allow-Origin['"]\s*,\s*['"]\*['"]/g,
     near: { pattern: /\bcredentials\s*:\s*true\b|Access-Control-Allow-Credentials['"]\s*,\s*['"]?true/, before: 5, after: 5 },
+    restsOn: "near",
   },
 ];
 
@@ -421,6 +422,7 @@ const GO_RULES: CodeRule[] = [
     trigger: /\brand\.(?:Int\w*|Uint\w*|Read|Float\w*|Perm|N)\s*\(/g,
     lineRequires: SECRET_CONTEXT,
     fileRequires: /"math\/rand(?:\/v2)?"/,
+    restsOn: "fileRequires",
   },
 ];
 

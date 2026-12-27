@@ -295,6 +295,7 @@ const verifyFixTool: ToolDef = {
       fingerprints: { type: "array", items: { type: "string", pattern: FP_PATTERN }, maxItems: 500 },
       runCommands: { type: "boolean", description: "Run policy.verify.commands. Default false." },
       baselineSha256: { type: "string", pattern: "^[0-9a-f]{64}$", description: "resultSha256 of the baseline scan recorded by a person or CI. When omitted, the hash of the last scan_repository call in this server session is used; with neither, the verdict is hold." },
+      baseRef: { type: "string", minLength: 1, maxLength: 200, description: "Commit before the change, when the change is already committed. Protected files and the policy are compared with it (default HEAD), and the reported lines when the last scan does not know its commit." },
     },
     required: ["path"],
     additionalProperties: false,
@@ -308,6 +309,8 @@ const verifyFixTool: ToolDef = {
     if (Array.isArray(args["fingerprints"])) opts.targets = args["fingerprints"] as string[];
     const pin = str(args, "baselineSha256") ?? ctx.pins?.get(root);
     if (pin) opts.baselineSha256 = pin;
+    const baseRef = str(args, "baseRef");
+    if (baseRef) opts.baseRef = baseRef;
     const r = await harness.verifyFix(opts);
     const report = {
       verdict: r.verdict,

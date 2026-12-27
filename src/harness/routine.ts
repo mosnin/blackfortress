@@ -13,6 +13,7 @@ import { existsSync, readdirSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { compareScans, markStatus } from "../baseline.js";
 import { affectedVersions, SCHEMA_VERSION, type Finding, type PackageRef, type ScanResult } from "../model.js";
+import { loadPolicy } from "../policy.js";
 import { sortFindings } from "../priority.js";
 import { catalogText } from "../report/util.js";
 import { isAdvisory } from "../sca/download.js";
@@ -20,7 +21,7 @@ import { runScan } from "../scan.js";
 import type { RoutineFindingRef, RoutineOptions, RoutineReport, RoutineVersionChange } from "./types.js";
 import { judgeGone } from "./gone.js";
 import { standingLines } from "./oldline.js";
-import { canonicalJsonLine, documentHashValid, errorMessage, findingPath, findingRef, gitHead, leftOut, mdCell, readJson, sealDocument, settled, writeFileAtomic } from "./util.js";
+import { canonicalJsonLine, discovery, documentHashValid, errorMessage, findingPath, findingRef, gitHead, leftOut, mdCell, readJson, sealDocument, settled, writeFileAtomic } from "./util.js";
 
 export const ROUTINE_SCHEMA = "blackfortress.routine.v1" as const;
 export const HISTORY_DIR = join(".blackfortress", "history");
@@ -140,9 +141,13 @@ export async function runRoutine(opts: RoutineOptions): Promise<RoutineReport> {
     added = diff.added;
     regressed = diff.regressed;
     unchanged = diff.unchanged.length;
+    const isDiscovered = discovery(root, loadPolicy(root).policy);
     const isSettled = (f: Finding): boolean => {
       const p = findingPath(f);
-      return settled(f.kind, p, scan.coverage, { gone: p !== undefined && !existsSync(join(root, p)), before: leftOutBefore(f) });
+      const gone = p !== undefined && !existsSync(join(root, p));
+      // A file that is there and was not handed to a scanner says nothing.
+      if (p !== undefined && !gone && f.kind !== "policy" && !isDiscovered(p)) return false;
+      return settled(f.kind, p, scan.coverage, { gone, before: leftOutBefore(f) });
     };
     const examined = diff.fixed.filter(isSettled);
     const standing = new Map([...new Set(examined.map(seenAt))].flatMap((commit) => [...standingLines(root, commit !== null && COMMIT.test(commit) ? commit : null, examined.filter((f) => seenAt(f) === commit), false)]));

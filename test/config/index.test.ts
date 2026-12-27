@@ -45,6 +45,44 @@ test("findings carry rule metadata, location and edit fix", () => {
   assert.equal(ids.size, findings.length, "fingerprints are unique");
 });
 
+const POD = "apiVersion: v1\nkind: Pod\nmetadata:\n  name: p\nspec:\n  containers:\n    - name: c\n      image: a:1.0.0\n      securityContext:\n        privileged: true\n";
+
+test("a manifest is known by its keys, quoted or not, whatever a comment says", () => {
+  const rules = (text: string): string[] => checkConfigFile("k8s/a.yaml", text).map((f) => f.ruleId).sort();
+  assert.ok(rules(POD).includes("BF-CONFIG-K8S-NO-RESOURCE-LIMITS"));
+  for (const text of [POD.replace("apiVersion", '"apiVersion"').replace("kind", "'kind'"), `# rendered from {{ name }}\n${POD}`, POD.replaceAll("\n", "\r"), JSON.stringify({ apiVersion: "v1", kind: "Pod", spec: { containers: [{ name: "c", image: "a:1.0.0", securityContext: { privileged: true } }] } }, null, 2)]) {
+    assert.deepEqual(rules(text), rules(POD), text);
+  }
+});
+
+test("a template names itself as a file that was not checked in full", async () => {
+  const template = POD.replace("name: p", "name: {{ .Release.Name }}");
+  const run = async (text: string) => (await configScanner.run(ctx([file("k8s/a.yaml", text)]))).coverage;
+  const left = (await run(template)).incompleteFiles!;
+  assert.deepEqual(left.map((f) => [f.path, f.reason]), [["k8s/a.yaml", "a template, so settings that are missing in it are not reported"]]);
+  assert.equal((await run(template)).status, "ran");
+  assert.equal((await run(`${template}# more\n`)).incompleteFiles![0]!.sha256, left[0]!.sha256);
+  assert.equal("incompleteFiles" in (await run(POD)), false);
+});
+
+test("a finding quotes the file, and shows where the line has more words", () => {
+  const snippet = (path: string, text: string, rule: string): string | undefined => checkConfigFile(path, text).find((f) => f.ruleId === rule)!.location!.snippet;
+  assert.equal(snippet(".netrc", "machine example.invalid login a password abcdefgh1234\n", "BF-CONFIG-NETRC-PASSWORD"), "... password ab**********");
+  assert.equal(snippet("k8s/a.yaml", POD.replace("privileged: true", "capabilities:\n          add: [ALL]"), "BF-CONFIG-K8S-DANGEROUS-CAPABILITY"), "add: [ALL]");
+});
+
+test("quoting is linear in the file", () => {
+  const time = (n: number): number => {
+    const t0 = process.cpuUsage();
+    const found = checkConfigFile("Dockerfile", `FROM a:1.0.0\n${"RUN sudo true\n".repeat(n)}USER a\n`);
+    const t = process.cpuUsage(t0);
+    assert.equal(found[0]!.otherLocations!.length, n - 1);
+    return (t.user + t.system) / 1000;
+  };
+  time(1000);
+  assert.ok(time(60_000) < 6000);
+});
+
 test("fingerprints do not depend on line numbers", () => {
   const a = checkConfigFile("Dockerfile", "FROM node:latest\nUSER app\n");
   const b = checkConfigFile("Dockerfile", "\n\n# moved\nFROM node:latest\nUSER app\n");

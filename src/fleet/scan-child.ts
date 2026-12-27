@@ -100,7 +100,7 @@ export async function scanClone(req: ScanRequest): Promise<ScanAnswer> {
       tooLarge: r.inputs.notScanned?.tooLarge ?? 0,
       unexamined,
       gone,
-      packages: r.packages.flatMap((p) => (asked.has(packageName(p.name)) ? [{ ecosystem: p.ecosystem, name: packageName(p.name), version: plain(p.version, 80), manifest: plain(p.manifest) }] : [])),
+      packages: r.packages.flatMap((p) => (asked.has(packageName(p.name)) ? [{ ecosystem: p.ecosystem, name: packageName(p.name), version: plain(p.version, 80), manifest: plain(p.manifest), ...(p.conditional ? { conditional: true as const } : {}) }] : [])),
     };
     const catalog = r.inputs.prioritization?.exploited.status;
     if (catalog !== undefined) scan.exploitedCatalog = catalog;

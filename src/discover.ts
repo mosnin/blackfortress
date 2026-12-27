@@ -223,6 +223,16 @@ export function gitTrackedFiles(root: string): Set<string> | null {
   }
 }
 
+/** git HEAD of `root`, or null when git or the repository is not available. Never guessed. */
+export function gitHead(root: string): string | null {
+  try {
+    const head = git(root, ["rev-parse", "--verify", "HEAD"]).trim();
+    return /^[0-9a-f]{40,64}$/.test(head) ? head : null;
+  } catch {
+    return null;
+  }
+}
+
 function git(root: string, args: string[]): string {
   return execFileSync("git", ["-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", ...args], {
     cwd: root,
@@ -285,7 +295,7 @@ function withhold(state: WalkState, path: string, abs: string, reason: string): 
   }
   if (size > MAX_LOCKFILE_BYTES) state.unread.set(path, "over the size limit");
   else if (looksBinary(abs) && utf16Order(abs) === null) state.unread.set(path, "unreadable, or not text");
-  else state.withheld.push({ file: { ...makeSourceFile(path, abs, size), read: () => readText(abs) }, reason });
+  else state.withheld.push({ file: { ...makeSourceFile(path, abs, size), read: () => readTextFile(abs) }, reason });
 }
 
 /** A symlinked manifest declares what its target says, wherever in the repository that is. */
@@ -324,7 +334,8 @@ function utf16Order(abs: string): "le" | "be" | null {
   }
 }
 
-function readText(abs: string): string {
+/** The text of a file: UTF-16 when the mark at its start says so, and else UTF-8. */
+export function readTextFile(abs: string): string {
   const order = utf16Order(abs);
   const buf = readFileSync(abs);
   if (order === null) return buf.toString("utf8");

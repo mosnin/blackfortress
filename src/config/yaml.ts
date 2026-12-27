@@ -48,7 +48,7 @@ interface Line {
 /** Parses every document in the text. Empty documents are omitted. */
 export function parseYaml(text: string): YamlNode[] {
   const docs: Line[][] = [[]];
-  const rawLines = text.replace(/^\uFEFF/, "").split(/\r?\n/);
+  const rawLines = text.replace(/^\uFEFF/, "").split(/\r\n|\n|\r/);
   rawLines.forEach((raw, i) => {
     if (/^(---|\.\.\.)(\s|$)/.test(raw)) {
       docs.push([]);

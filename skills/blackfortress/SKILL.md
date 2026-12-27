@@ -1,6 +1,6 @@
 ---
 name: blackfortress
-description: Find and fix security problems in this repository (vulnerable dependencies, exposed secrets, risky code, misconfigured CI and infrastructure, license conflicts) and prove each fix with a re-scan. Use before shipping, after adding or upgrading dependencies, when touching auth, crypto, CI or infrastructure files, and when asked to "secure", "audit" or "scan" the code.
+description: Find and fix security problems in this repository (vulnerable dependencies, exposed secrets, risky code, misconfigured CI and infrastructure, license conflicts) and check each fix with a re-scan. Use before shipping, after adding or upgrading dependencies, when touching auth, crypto, CI or infrastructure files, and when asked to "secure", "audit" or "scan" the code.
 ---
 
 # BlackFortress security loop
@@ -41,7 +41,7 @@ Before changing anything, write three lines for yourself: what this software pro
    - `skipped` and `rejected` come with a reason. Report it. Do not pass `--allow-major` unless a person agreed to a breaking upgrade.
 5. **Verify.**
    `bf verify --baseline .blackfortress/baseline.json --pin <resultSha256> --run-commands`
-   Add `--target <fingerprint>` (repeatable) to verify one plan item. MCP: `verify_fix`.
+   Add `--target <fingerprint>` (repeatable) to verify one plan item. When the fix is already committed, add `--base-ref <commit the baseline was taken at>`. MCP: `verify_fix`, with `baseRef`.
    The verdict must be `verified`. It means: every target fingerprint is gone (not suppressed, not excluded, not hidden), no new finding at or above `failOn`, coverage is not worse, no protected test was deleted, and the policy's `verify.commands` passed.
    Each target has an `outcome`. `fixed` is shown by the lockfile. `no-longer-reported` is what repaired code, configuration and secrets get: it passes, but the scanner matches lines and proves nothing. Read your own change again, and report it in those words, never as "fixed".
    - `rejected`: read the reasons, undo or redo the fix. Do not argue with the check.

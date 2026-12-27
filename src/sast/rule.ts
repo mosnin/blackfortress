@@ -64,6 +64,8 @@ export interface CodeRule {
   near?: NearCondition;
   /** Must match the raw file text. */
   fileRequires?: RegExp;
+  /** The condition that a repair can end while the trigger line stays. Its line is given as Location.restsOn. */
+  restsOn?: "near" | "fileRequires";
 }
 
 const DQ = String.raw`"(?:[^"\\$#]|\\.|#(?!\{))*"`;

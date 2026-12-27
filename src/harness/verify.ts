@@ -26,7 +26,7 @@ import { writeEvidence } from "./evidence.js";
 import { judgeGone } from "./gone.js";
 import { standingLines } from "./oldline.js";
 import type { CommandRecord, TargetRecord, VerifyOptions, VerifyResult } from "./types.js";
-import { coverageRank, displayPath, errorMessage, findingPath, gapsElsewhere, git, gitHead, kindFullyCovered, leftOut, readJson, resolveInside, settled } from "./util.js";
+import { coverageRank, discovery, displayPath, errorMessage, findingPath, gapsElsewhere, git, gitHead, isCommit, kindFullyCovered, leftOut, readJson, resolveInside, settled } from "./util.js";
 
 const SEVERITIES: readonly Severity[] = ["critical", "high", "medium", "low", "info"];
 
@@ -190,6 +190,8 @@ export async function verifyFix(opts: VerifyOptions): Promise<VerifyResult> {
   // and the baseline wins, so no single editable input can lower the bar.
   const { policy, raw: policyRaw } = loadPolicy(root);
   const head = gitHead(root);
+  // Every check against a ref that is not there would find nothing to say.
+  if (head !== null && opts.baseRef !== undefined && git(root, ["rev-parse", "--verify", "--quiet", `${baseRefArg}^{commit}`]) === null) throw new HarnessInputError(`baseRef ${baseRefArg} is not a commit of this repository`);
   const refPolicyRaw = head !== null ? git(root, ["show", `${baseRefArg}:${POLICY_FILE}`]) : null;
   const failOn: Severity = strictestSeverity([opts.failOn, policy.failOn, failOnFromPolicyText(refPolicyRaw), baseline.failOn]);
 
@@ -204,11 +206,7 @@ export async function verifyFix(opts: VerifyOptions): Promise<VerifyResult> {
   const afterByFp = new Map<string, Finding>();
   for (const f of after.findings) if (!afterByFp.has(f.fingerprint) || !f.suppressed) afterByFp.set(f.fingerprint, f);
 
-  let discovered: Set<string> | null = null;
-  const isDiscovered = (p: string): boolean => {
-    discovered ??= new Set(discoverFiles(root, policy).map((f) => f.path));
-    return discovered.has(p);
-  };
+  const isDiscovered = discovery(root, policy);
 
   // Manifests that no lockfile this tool read pins, whatever the policy accepts.
   let unpinned: { path: string; reason: string }[] | null = null;
@@ -225,7 +223,11 @@ export async function verifyFix(opts: VerifyOptions): Promise<VerifyResult> {
   };
 
   const vanished = targetFps.flatMap((fp) => (baselineByFp.has(fp) && !afterByFp.has(fp) ? [baselineByFp.get(fp)!] : []));
-  const standing = standingLines(root, head === null ? null : baseRefArg, vanished, true);
+  // The lines are compared with the commit the baseline was taken at, so that a change that is committed is seen
+  // too, whatever ref the caller names. That one counts when the baseline does not say or the commit is gone.
+  const scannedAt = baseline.inputs?.gitHead;
+  const linesFrom = typeof scannedAt === "string" && isCommit(root, scannedAt) ? scannedAt : baseRefArg;
+  const standing = standingLines(root, head === null ? null : linesFrom, vanished, true);
   const unproven: string[] = [];
   const targets: TargetRecord[] = [];
   let unchangedGaps = false;

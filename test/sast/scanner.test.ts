@@ -32,6 +32,8 @@ test("code after a comment that ends in a lone carriage return is checked", () =
   const code = 'const { exec } = require("child_process"); // note\nexec("ls " + req.query.dir);\n';
   assert.ok(at(code).includes(2));
   assert.deepEqual(at(code.replaceAll("\n", "\r")), at(code));
+  // These end a comment for JavaScript, and no line for an editor.
+  for (const sep of ["\u2028", "\u2029"]) assert.ok(at(code.replace("note\n", `note${sep}`)).includes(1));
 });
 
 test("a finding names every line it takes to report it, and no more", () => {

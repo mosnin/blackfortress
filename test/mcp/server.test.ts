@@ -264,8 +264,12 @@ describe("tools", () => {
   });
 
   test("plan_fix narrows to one finding; accept_risk validates and delegates", async () => {
-    const seen: { plans: string[][]; ignores: unknown[] } = { plans: [], ignores: [] };
+    const seen: { plans: string[][]; ignores: unknown[]; refs: unknown[] } = { plans: [], ignores: [], refs: [] };
     setHarnessForTests({
+      verifyFix: async (o) => {
+        seen.refs.push(o.baseRef);
+        throw new Error("seen");
+      },
       planFixes: (r) => {
         seen.plans.push(r.findings.map((f) => f.fingerprint));
         return [];
@@ -277,6 +281,8 @@ describe("tools", () => {
     });
     const s = await ready();
     await call(s, "scan_repository", { path: root });
+    await call(s, "verify_fix", { path: root, baseRef: "HEAD~1" });
+    assert.deepEqual(seen.refs, ["HEAD~1"]);
     assert.equal((await call(s, "plan_fix", {})).isError, true);
     assert.equal((await call(s, "plan_fix", { fingerprint: FP1, all: true })).isError, true);
     await call(s, "plan_fix", { fingerprint: FP2 });

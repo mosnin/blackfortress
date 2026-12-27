@@ -8,6 +8,8 @@ import { existsSync, readFileSync } from "node:fs";
 import { devNull } from "node:os";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { NOT_ATTEMPTED } from "../scan.js";
+import { discoverFiles, gitHead } from "../discover.js";
+import type { Policy } from "../policy.js";
 import { sameFamily } from "../sca/manifests.js";
 import { canonicalJson, sha256 } from "../hash.js";
 import { writeFileNoFollow } from "../safefs.js";
@@ -92,6 +94,8 @@ export function gapsElsewhere(kind: string, path: string, before: readonly Scann
   return gaps.every((g) => g.path !== path && g.sha256 !== undefined && g.sha256 === known.get(g.path)?.sha256 && g.reason === known.get(g.path)?.reason);
 }
 
+export { gitHead };
+
 export function findingPath(f: Finding): string | undefined {
   return f.location?.path ?? f.package?.manifest;
 }
@@ -105,10 +109,15 @@ export function findingRef(f: Finding): RoutineFindingRef {
   return ref;
 }
 
-/** git HEAD of `root`, or null when git or the repository is not available. Never guessed. */
-export function gitHead(root: string): string | null {
-  const out = git(root, ["rev-parse", "--verify", "HEAD"]);
-  return out !== null && /^[0-9a-f]{40,64}$/.test(out.trim()) ? out.trim() : null;
+/** Tells whether a scan of `root` takes a path up at all. The files are listed at the first question. */
+export function discovery(root: string, policy: Policy): (path: string) => boolean {
+  let found: Set<string> | undefined;
+  return (path) => (found ??= new Set(discoverFiles(root, policy).map((f) => f.path))).has(path);
+}
+
+/** True when `sha` is a full commit id that the repository has. */
+export function isCommit(root: string, sha: string): boolean {
+  return /^[0-9a-f]{40,64}$/.test(sha) && git(root, ["cat-file", "-e", `${sha}^{commit}`]) !== null;
 }
 
 /**

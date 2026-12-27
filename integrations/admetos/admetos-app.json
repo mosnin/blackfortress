@@ -3,7 +3,7 @@
   "manifestVersion": 1,
   "id": "blackfortress",
   "name": "BlackFortress",
-  "description": "Finds vulnerable dependencies, exposed secrets, risky code and configuration, and license conflicts in the software people and agents ship, and proposes fixes proven by a re-scan.",
+  "description": "Finds vulnerable dependencies, exposed secrets, risky code and configuration, and license conflicts in the software people and agents ship, and proposes fixes checked by a re-scan.",
   "homepage": "https://blackfortress.invalid",
   "publisher": {
     "name": "Admetos",

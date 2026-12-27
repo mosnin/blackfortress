@@ -237,11 +237,13 @@ function uncheckedFiles(ctx: ScanContext, parsed: LockfileParseResult): { notes:
   const namesLeftOut = new Map<string, string>();
   const otherGaps = new Set([...all.keys(), ...aside.map((g) => g.path)]);
   const pinned = pinnedByRequirements(parsed.packages);
+  // Where the environment marker of a pin does not hold, pip takes any version.
+  const always = pinnedByRequirements(parsed.packages.filter((p) => !p.conditional));
   for (const u of parsed.unpinned) {
     const dir = u.path.slice(0, u.path.lastIndexOf("/") + 1);
     // A real Python lockfile beside it, or a pin in a sibling file, says what gets installed.
     if (["poetry.lock", "uv.lock", "Pipfile.lock"].some((n) => byPath.has(dir + n))) continue;
-    const loose = [...new Set(u.names)].filter((n) => !pinned.get(dir)?.has(n));
+    const loose = [...new Set(u.names)].filter((n) => !always.get(dir)?.has(n));
     if (loose.length === 0) continue;
     if (!otherGaps.has(u.path)) namesLeftOut.set(u.path, sha256(loose.sort().join("\n")));
     const gap = { path: u.path, reason: `${loose.length} ${loose.length === 1 ? "requirement" : "requirements"} without an exact version` };

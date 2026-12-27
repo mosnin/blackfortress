@@ -69,8 +69,8 @@ export function checkCredFile(kind: CredFileKind, text: string): Hit[] {
         hits.push({ rule: CRED_RULES.npmrc, line: i + 1, snippet: `${m[1] ?? ""}${m[2]}=${redactValue(m[3]!.trim())}`, matched: `${m[1] ?? ""}${m[2]}` });
       }
     } else if (kind === "pypirc") {
-      const m = /^(password)\s*[=:]\s*(.+)$/i.exec(line);
-      if (m && isLiteralSecret(m[2]!)) hits.push({ rule: CRED_RULES.pypirc, line: i + 1, snippet: `password = ${redactValue(m[2]!.trim())}`, matched: `password:${section}` });
+      const m = /^(password\s*[=:])\s*(.+)$/i.exec(line);
+      if (m && isLiteralSecret(m[2]!)) hits.push({ rule: CRED_RULES.pypirc, line: i + 1, snippet: `${m[1]} ${redactValue(m[2]!.trim())}`, matched: `password:${section}` });
     } else {
       const tokens = line.split(/\s+/);
       for (let t = 0; t < tokens.length - 1; t++) {

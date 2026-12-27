@@ -206,7 +206,7 @@ export function risksMarkdown(repos: readonly RepoStatus[], unlisted: readonly s
   out.push("", `## Findings (${all.length})`, "");
   if (all.length === 0) out.push("None.");
   else {
-    out.push("Unconfirmed: the last scan did not see it any more, but did not look at that place in full either.", "");
+    out.push("Unconfirmed: the last scan did not see it any more, but did not look at that place in full either, or the entry downloads something else than it states.", "");
     out.push("| Severity | Exploited | Repository | Rule | Title | Where | State | Since |", "|---|---|---|---|---|---|---|---|");
     for (const f of all.slice(0, MAX_RISK_ROWS)) {
       const o = origin.get(f)!;

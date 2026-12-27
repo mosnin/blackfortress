@@ -66,6 +66,9 @@ describe("harness commands", () => {
 
     const missing = await runCli(["verify", repo, "--baseline", join(repo, "nope.json")]);
     assert.equal(missing.code, 2);
+    const ref = await runCli(["verify", repo, "--base-ref=--output=x"], { env });
+    assert.equal(ref.code, 2);
+    assert.match(ref.stderr, /baseRef contains characters/);
   });
 
   test("ignore records a risk acceptance that the next scan honours", async () => {

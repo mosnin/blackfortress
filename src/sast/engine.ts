@@ -57,6 +57,7 @@ export function scanCodeAs(path: string, text: string, lang: SastLanguage, rules
   const lines = lexLines(text, lang);
   const rawLines = lines.map((l) => l.raw);
   const factor = pathConfidenceFactor(path);
+  const required = new Map(applicable.filter((r) => r.restsOn === "fileRequires").map((r) => [r, lineOf(r.fileRequires!, text)]));
   const findings: Finding[] = [];
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i]!;
@@ -64,10 +65,28 @@ export function scanCodeAs(path: string, text: string, lang: SastLanguage, rules
     for (const rule of applicable) {
       const m = evaluate(rule, lines, i, path, text);
       if (!m) continue;
-      findings.push(toFinding(rule, path, line, i, m, factor, inlineSuppression(rawLines, i, rule.id)));
+      const f = toFinding(rule, path, line, i, m, factor, inlineSuppression(rawLines, i, rule.id));
+      const further = required.get(rule) ?? nearLine(rule, lines, i);
+      if (further !== undefined && further.trim() !== line.raw.trim()) f.location!.restsOn = [cutLong(further.trim())];
+      findings.push(f);
     }
   }
   return findings;
+}
+
+function cutLong(s: string): string {
+  return s.length > SNIPPET_MAX ? s.slice(0, SNIPPET_MAX) + "..." : s;
+}
+
+/** The line that meets the further condition of a rule; see CodeRule.restsOn. */
+function nearLine(rule: CodeRule, lines: readonly LexedLine[], i: number): string | undefined {
+  if (rule.restsOn !== "near") return undefined;
+  return lines.slice(Math.max(0, i - rule.near!.before), i + rule.near!.after + 1).find((l) => rule.near!.pattern.test(l.code))?.raw;
+}
+
+function lineOf(pattern: RegExp, text: string): string | undefined {
+  const at = pattern.exec(text);
+  return at === null ? undefined : text.slice(text.lastIndexOf("\n", at.index) + 1).split(/\r|\n/, 1)[0];
 }
 
 interface RuleMatch {
@@ -136,7 +155,7 @@ function toFinding(rule: CodeRule, path: string, line: LexedLine, index: number,
       startLine: index + 1,
       endLine: index + 1 + m.more,
       startColumn: m.index + 1,
-      snippet: matched.length > SNIPPET_MAX ? matched.slice(0, SNIPPET_MAX) + "..." : matched,
+      snippet: cutLong(matched),
     },
     cwe: [...rule.cwe],
     references: [...rule.cwe],

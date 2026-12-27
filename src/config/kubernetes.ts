@@ -8,7 +8,7 @@
 import type { ConfigRule, Hit } from "./rule.js";
 import { imageTagProblem } from "./rule.js";
 import type { YamlMap, YamlNode } from "./yaml.js";
-import { getPath, isFalse, isMap, isSeq, isTrue, mapEntry, mapGet, parseYaml, scalarText, seqItems, walkYaml } from "./yaml.js";
+import { getPath, isFalse, isMap, isSeq, isTrue, mapEntry, mapGet, parseYaml, scalarText, seqItems, stripComment, walkYaml } from "./yaml.js";
 
 export const K8S_RULES = {
   privileged: {
@@ -89,7 +89,7 @@ export function isK8sDocument(doc: YamlNode): boolean {
  * from values files at render time, so a missing setting here proves nothing.
  */
 export function isTemplatedManifest(text: string): boolean {
-  return /\{\{[-\s]/.test(text) || text.includes("{{.");
+  return text.split(/\r\n|\n|\r/).some((l) => /\{\{[-\s.]/.test(stripComment(l)));
 }
 
 export function checkKubernetes(text: string): Hit[] {
@@ -115,7 +115,8 @@ function checkPodSpec(spec: YamlMap, owner: string, hits: Hit[], templated: bool
     const hp = mapEntry(v, "hostPath");
     if (hp) {
       const path = scalarText(getPath(v, ["hostPath", "path"])) ?? "";
-      hits.push({ rule: K8S_RULES.hostPath, line: hp.keyLine, snippet: `hostPath: ${path}`, matched: `${owner}:${scalarText(mapGet(v, "name")) ?? path}` });
+      const key = { line: hp.keyLine, text: "hostPath:" };
+      hits.push({ rule: K8S_RULES.hostPath, line: hp.keyLine, snippet: path === "" ? key.text : `path: ${path}`, matched: `${owner}:${scalarText(mapGet(v, "name")) ?? path}`, ...(path === "" ? {} : { restsOn: [key] }) });
     }
   }
   const podSc = mapGet(spec, "securityContext");
@@ -145,10 +146,10 @@ function checkContainer(c: YamlMap, podSc: YamlNode | undefined, id: string, lis
   const uidNonZero = uid !== undefined && /^\d+$/.test(uid) && uid !== "0";
   if (uid === "0") hits.push({ rule: K8S_RULES.runAsRoot, line, anchor: true, snippet: `name: ${label}`, matched: id, detail: "runAsUser is 0." });
   else if (!templated && !(nonRoot && isTrue(nonRoot.value)) && !uidNonZero) hits.push({ rule: K8S_RULES.runAsRoot, line: nonRoot?.keyLine ?? line, anchor: true, snippet: `name: ${label}`, matched: id });
-  const add = getPath(sc, ["capabilities", "add"]);
-  for (const cap of seqItems(add)) {
+  const add = mapEntry(mapGet(sc, "capabilities"), "add");
+  for (const cap of seqItems(add?.value)) {
     const v = (scalarText(cap) ?? "").toUpperCase().replace(/^CAP_/, "");
-    if (DANGEROUS_CAPS.has(v)) hits.push({ rule: K8S_RULES.dangerousCaps, line: cap.line, snippet: `capabilities.add: ${v}`, matched: `${id}:${v}`, detail: `Capability ${v} is added.` });
+    if (DANGEROUS_CAPS.has(v)) hits.push({ rule: K8S_RULES.dangerousCaps, line: cap.line, snippet: `- ${scalarText(cap)}`, matched: `${id}:${v}`, detail: `Capability ${v} is added.`, restsOn: [{ line: add!.keyLine, text: "add:" }] });
   }
   const imageNode = mapGet(c, "image");
   const image = scalarText(imageNode);

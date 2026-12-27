@@ -226,6 +226,11 @@ function attr(b: HclBlock, name: string): HclAttr | undefined {
   return b.attrs.find((a) => a.name === name);
 }
 
+/** An attribute as the file has it, on one line. */
+function quoted(a: HclAttr): string {
+  return `${a.name} = ${a.value.replace(/\s+/g, " ")}`;
+}
+
 function unquote(v: string | undefined): string | undefined {
   if (v === undefined) return undefined;
   const t = v.trim();
@@ -325,7 +330,8 @@ function checkIngress(b: HclBlock, id: string, hits: Hit[]): void {
   const to = Number(unquote(attr(b, "to_port")?.value) ?? NaN);
   const noPorts = attr(b, "from_port") === undefined && attr(b, "to_port") === undefined;
   if (portRangeIsSensitive(from, to, protocol) || (noPorts && protocol === "-1")) {
-    hits.push({ rule: TF_RULES.openIngress, line: open.line, snippet: `${open.name} = ${open.value.split("\n")[0]}`, matched: `${id}:${from}-${to}:${protocol ?? ""}`, detail: `Ports ${Number.isNaN(from) ? "all" : `${from}-${to}`}, protocol ${protocol ?? "unspecified"}.` });
+    const restsOn = ["type", "protocol", "ip_protocol", "from_port", "to_port"].flatMap((n) => attr(b, n) ?? []).map((a) => ({ line: a.line, text: quoted(a) }));
+    hits.push({ rule: TF_RULES.openIngress, line: open.line, snippet: quoted(open), restsOn, matched: `${id}:${from}-${to}:${protocol ?? ""}`, detail: `Ports ${Number.isNaN(from) ? "all" : `${from}-${to}`}, protocol ${protocol ?? "unspecified"}.` });
   }
 }
 
@@ -357,7 +363,7 @@ function checkPolicyDocument(d: HclBlock, id: string, hits: Hit[]): void {
     const actions = attr(st, "actions");
     const resources = attr(st, "resources");
     if (actions && resources && /"\*"/.test(actions.value) && /"\*"/.test(resources.value)) {
-      hits.push({ rule: TF_RULES.iamWildcard, line: actions.line, snippet: "actions = [\"*\"], resources = [\"*\"]", matched: `${id}:${st.line}` });
+      hits.push({ rule: TF_RULES.iamWildcard, line: actions.line, snippet: quoted(actions), restsOn: [{ line: resources.line, text: quoted(resources) }], matched: `${id}:${st.line}` });
     }
   }
 }

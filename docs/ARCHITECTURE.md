@@ -1,6 +1,6 @@
 # BlackFortress architecture
 
-BlackFortress is an MIT-licensed security scanner and agent harness for software built by coding agents. It finds vulnerable dependencies, exposed secrets, risky code, misconfigured infrastructure and license conflicts, proposes fixes, and proves each fix with a re-scan. It runs locally, in CI, on a schedule and as an MCP server for agents.
+BlackFortress is an MIT-licensed security scanner and agent harness for software built by coding agents. It finds vulnerable dependencies, exposed secrets, risky code, misconfigured infrastructure and license conflicts, proposes fixes, and checks each fix with a re-scan. It runs locally, in CI, on a schedule and as an MCP server for agents.
 
 It is written from scratch in TypeScript for Node 22 and has no runtime dependencies. See `PROVENANCE.md` for the clean-room rules this codebase follows.
 
@@ -12,6 +12,7 @@ src/
   safefs.ts         writes that never follow symlinks below a trusted root; per-user cache directory
   glob.ts           polynomial-time glob matcher for repository-supplied patterns (no backtracking regex)
   hash.ts           sha256 and canonical JSON
+  rules/            what the line rules and the harness share: lexer.ts, and words.ts to find a line again after it was formatted
   fingerprint.ts    stable finding identity across scans
   policy.ts         .blackfortress.json: failOn, excludes, ignores with expiry, license policy
   discover.ts       file walker: excludes, .gitignore, binary and size limits, no symlink escape
@@ -79,15 +80,15 @@ The sca scanner reports `partial`, so the verdict is `hold`, and names the file 
 - its format is not supported: a newer or older format version, or one of `bun.lockb`, `deno.lock`, `pdm.lock`, `pylock.toml`, `packages.lock.json`, `gradle.lockfile`, `pubspec.lock`, `mix.lock`, `Podfile.lock`, `Package.resolved`. Packages that can still be read from a newer version are matched as well;
 - it does not parse, holds merge conflict markers, is truncated or emptied (it refers to packages it does not list, or its closing section is missing), has entries without a readable version, or has npm entries whose download URL names another release than the entry does;
 - a manifest declares dependencies and no lockfile covers it: `package.json`, `pyproject.toml`, `Pipfile`, `Cargo.toml`, `Gemfile`, `gems.rb`, `composer.json`, `pom.xml`, `build.gradle`, `build.gradle.kts`, `packages.config`, `Directory.Packages.props`, `Directory.Build.props`, `Directory.Build.targets` and .NET project files. This includes manifests that are excluded by policy, too large, UTF-16 or symlinks. A lockfile further up covers it only when it lists the project as a member. When that lockfile cannot be read, the workspace globs beside it decide;
-- a requirements file has requirements without an exact version, and neither a Python lockfile nor another requirements file beside it pins them.
+- a requirements file has requirements without an exact version, and neither a Python lockfile nor a requirements file beside it pins them. A pin behind an environment marker does not count: where the marker is false, pip takes any version. Such a package has `conditional` set.
 
 The last two are named in the coverage detail but do not hold the scan in directories for tests, examples, documentation, templates, fuzzing and benchmarks. A lockfile there does count, except an npm, pnpm, yarn or bun one that cannot be read in full and has no `package.json` beside it: that is test input, nothing installs from it. Optional dependencies in a `pyproject.toml` whose runtime dependencies are `dynamic` do not count when a requirements file beside it has pins.
 
 When unread files are the only gap, `coverage.notRead` lists them, with a hash of those whose text could be read. `verifyFix` uses it: a fix is confirmed although the scan is partial when the same files were unread in the baseline, did not change, and the fixed file is not among them.
 
-`coverage.incompleteFiles` lists every file a scanner did not take in full, also where that does not make it partial: a gap that an ignore accepts, a lockfile in test input, and lines too long for the code rules or the generic secret rules, if they could hold a finding. `sha256` stands for the part that was left out. `settled()` in `harness/util.ts` decides with it whether the place of a finding that is no longer reported was examined at all. `verifyFix`, the routine and `bf fleet run` call it: such a file settles nothing unless the same part was left out when the finding was last seen. `judgeGone()` in `harness/gone.ts` then says what the scan shows about it: `fixed`, `no-longer-reported` or `unconfirmed`. See [HARNESS.md](HARNESS.md#fixed-and-no-longer-reported).
+`coverage.incompleteFiles` lists every file a scanner did not take in full, also where that does not make it partial: a gap that an ignore accepts, a lockfile in test input, and lines too long for the code rules or the generic secret rules, if they could hold a finding, and Kubernetes templates, in which settings that are missing are not reported. `sha256` stands for the part that was left out. `settled()` in `harness/util.ts` decides with it whether the place of a finding that is no longer reported was examined at all. `verifyFix`, the routine and `bf fleet run` call it: such a file settles nothing unless the same part was left out when the finding was last seen. `judgeGone()` in `harness/gone.ts` then says what the scan shows about it: `fixed`, `no-longer-reported` or `unconfirmed`. See [HARNESS.md](HARNESS.md#fixed-and-no-longer-reported).
 
-`coverage.notCompared` of the sca scanner names the packages in a lockfile that come from a git or web address, with the host and path of that address. They have no registry version, so no advisory is compared with them. It also names the entries of the next section, whose version says nothing about what is installed. None of them makes the scan partial. Whoever reads the result can say that nothing is known about them. A finding in a package that moved to such an address is not counted as fixed.
+`coverage.notCompared` of the sca scanner names the packages in a lockfile that come from a git or web address, with the host and path of that address. They have no registry version, so no advisory is compared with them. It also names the entries of the next section, whose version says nothing about what is installed. The Markdown report lists the first of them. None of them makes the scan partial. Whoever reads the result can say that nothing is known about them. A finding in a package that moved to such an address is not counted as fixed.
 
 To accept a gap, add an entry to `ignores` in `.blackfortress.json` with the `path`, a `reason`, an `expires` date and preferably an `owner`. With `"ruleId": "BF-SCA-NOT-READ"` it accepts only that; without a `ruleId` it also accepts every finding on that path. An `exclude` alone is not enough, and an expired entry holds the scan again. Packages without an answer from the advisory service cannot be accepted this way.
 
@@ -95,11 +96,11 @@ A requirements file is read line by line the way pip does it: `-r` in every form
 
 `bf verify` does not accept a new ignore of this kind (see [HARNESS.md](HARNESS.md)).
 
-Not detected: a yarn 1 or go.sum file cut off exactly between two entries when nothing that is left refers to the missing part, a package missing from a poetry.lock, composer.lock or Pipfile.lock, a difference between the two halves of a version 2 package-lock.json (npm 7 and later read the half that is read here), Gradle dependencies in files with other names, gems whose names Ruby computes, manifests left out by a sparse checkout, uninitialized submodules, dependencies declared only in `setup.py`, `setup.cfg` or a gemspec, and a lockfile that is complete but out of date against its manifest. Offline scans use cached advisories of any age.
+Not detected: a yarn 1 or go.sum file cut off exactly between two entries when nothing that is left refers to the missing part, a package missing from a poetry.lock, composer.lock or Pipfile.lock, Gradle dependencies in files with other names, gems whose names Ruby computes, manifests left out by a sparse checkout, uninitialized submodules, dependencies declared only in `setup.py`, `setup.cfg` or a gemspec, and a lockfile that is complete but out of date against its manifest. Offline scans use cached advisories of any age.
 
 ## Entries that download something else
 
-Package managers install what the address in a lockfile entry leads to, and advisories are compared with the version written beside it. An entry with a good version and another address would hide any code behind a harmless review. `BF-SCA-WRONG-DOWNLOAD` (high) reports an entry whose address does not belong to the package and version it states, with the lockfile, the line and the host. The addresses read are `resolved` in npm and yarn 1 lockfiles, `__archiveUrl` and the resolution in yarn berry, `tarball`, `repo` and `directory` in pnpm-lock.yaml, the second field in bun.lock, the file addresses in uv.lock and poetry.lock, and `dist.url` and `dist.mirrors` in composer.lock.
+Package managers install what the address in a lockfile entry leads to, and advisories are compared with the version written beside it. An entry with a good version and another address would hide any code behind a harmless review. `BF-SCA-WRONG-DOWNLOAD` (high) reports an entry whose address does not belong to the package and version it states, with the lockfile, the line and the host. The addresses read are `resolved` in npm and yarn 1 lockfiles, `__archiveUrl` and the resolution in yarn berry, `tarball`, `repo` and `directory` in pnpm-lock.yaml, the second field in bun.lock, the file addresses in uv.lock and poetry.lock, and `dist`, `source` and their mirrors in composer.lock. Both halves of a version 2 package-lock.json are read, because npm 6 follows the second. An address is taken apart the way the package manager does it, so a tab, a backslash or an address inside another one hides nothing.
 
 An address belongs to the entry when it has a form that registries use and names both the package and the version:
 
@@ -107,9 +108,11 @@ An address belongs to the entry when it has a form that registries use and names
 - Python: a wheel or source archive whose file name names the project and the version, on any host.
 - Composer: the archive a git host builds from the repository and commit that the entry gives as its source, or an address that names the package and its version or commit.
 
-An alias belongs when its target does. An entry that says itself that it comes from git, a folder or an archive is not reported. That is the case when the version or the key holds the address, or when a manifest asks for it. `coverage.notCompared` names those that come from the web.
+An alias belongs when its target does. An entry that says itself that it comes from git, a folder or an archive is not reported. That is the case when the version or the key holds the address and something asks for it: a manifest, an override or another entry. In a scan that has only the lockfile nobody can be asked, and the entry is named in `notCompared` alone. `coverage.notCompared` names those that come from the web.
 
-The host is not judged, because companies run registries of their own: an address of the right form on a host of an attacker is not reported, so read the hosts in a lockfile change. The address does not prove what the archive holds either. In a composer.lock it names a commit, and only the source beside it says that the commit is of that version. Lockfiles of Go, Rust and Ruby hold no address per version.
+The host is not judged, because companies run registries of their own: an address of the right form on a host of an attacker is not reported, so read the hosts in a lockfile change. The address does not prove what the archive holds either. In a composer.lock it names a commit, and only the source beside it says that the commit is of that version. When both the source and the archive of an entry lead to the same other repository, nothing in the file says so. Lockfiles of Go, Rust and Ruby hold no address per version.
+
+A package whose repository moved can be reported although nothing is wrong: composer.lock then has the old host in one address and the new one in the other. Update the entry, or accept it as below.
 
 A registry whose addresses do not name package and version is reported for every entry. Accept it with an ignore that has the `path` and `"ruleId": "BF-SCA-WRONG-DOWNLOAD"`. An ignore by fingerprint covers one package at one address.
 
@@ -145,7 +148,7 @@ The download is a plain GET to www.cisa.gov, made only when a dependency finding
 
 ## Evidence
 
-Every `ScanResult` carries `inputs.inputSha256` (paths and contents of examined files, the policy, scanner versions) and `resultSha256` (canonical JSON of the result with that field blank). The harness writes fix evidence as `N.json` plus `N.md` and prints the evidence hash, so a reviewer can pin it out of band.
+Every `ScanResult` carries `inputs.inputSha256` (paths and contents of examined files, the policy, scanner versions), `inputs.gitHead` (the commit that was checked out, when there is one) and `resultSha256` (canonical JSON of the result with that field blank). The harness writes fix evidence as `N.json` plus `N.md` and prints the evidence hash, so a reviewer can pin it out of band.
 
 ## Trust boundary
 

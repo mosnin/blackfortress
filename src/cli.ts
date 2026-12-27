@@ -437,6 +437,7 @@ async function cmdVerify(argv: string[], io: CliIo): Promise<number> {
     target: { type: "string", multiple: true },
     fingerprint: { type: "string", multiple: true },
     pin: { type: "string" },
+    "base-ref": { type: "string" },
     "fail-on": { type: "string" },
     "run-commands": { type: "boolean" },
     offline: { type: "boolean" },
@@ -450,6 +451,8 @@ async function cmdVerify(argv: string[], io: CliIo): Promise<number> {
   if (targets.length) opts.targets = targets;
   const pin = flagStr(p, "pin");
   if (pin) opts.baselineSha256 = pin;
+  const baseRef = flagStr(p, "base-ref");
+  if (baseRef) opts.baseRef = baseRef;
   const failOn = parseSeverity(flagStr(p, "fail-on"), "--fail-on");
   if (failOn) opts.failOn = failOn;
   if (flagBool(p, "offline") || flagBool(p, "no-network")) opts.scanOptions = { offline: true };
@@ -718,10 +721,13 @@ Commands:
       --open-pr           push the branch and open a draft pull request on GitHub
           --remote NAME (default origin), --base-branch NAME, --repo OWNER/NAME
       --fail-on SEV, --offline, --quiet, -q
-                    Exit 0 everything selected is fixed and verified, 1 something is not.
+                    Exit 0 everything selected is fixed or no longer reported, and verified,
+                    1 something is not.
   verify [path]     Re-scan and check fixes; writes evidence under .blackfortress/evidence.
       --baseline FILE (default .blackfortress/last-scan.json), --target FP (repeatable),
       --pin SHA256 (expected baseline resultSha256), --fail-on SEV, --run-commands, --offline
+      --base-ref REF      commit before the change (default HEAD), for the checks on tests and policy;
+                          reported lines are compared with the commit of the baseline scan
                     Exit 0 verified (fixed, or changed and no longer reported), 1 rejected or hold.
   routine [path]    Scan, compare with history in .blackfortress/history. --fail-on SEV, --offline
   fleet run         Scan every repository in fleet.json of a private state repository, store the

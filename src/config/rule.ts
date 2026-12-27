@@ -5,6 +5,8 @@
 
 import type { Finding, Severity } from "../model.js";
 import { fingerprint } from "../fingerprint.js";
+import { places, readSnippet, tokenAt, type Text } from "../rules/words.js";
+import { REDACTION_MARK } from "../secrets/redact.js";
 
 export const CONFIG_SOURCE = "bf-config";
 
@@ -32,11 +34,31 @@ export interface Hit {
   detail?: string;
   /** The line only names the place; see Location.anchor. */
   anchor?: true;
+  /** Further lines it takes; see Location.restsOn. */
+  restsOn?: { line: number; text: string }[];
 }
 
-export function toFinding(path: string, hit: Hit): Finding {
+/** How far behind the line of a hit its quote is looked for: a long RUN instruction. */
+const QUOTE_TOKENS = 2000;
+
+/**
+ * What a check quotes, as the file has it, so that the line can be found again:
+ * with "..." where its line has more words, and the line itself when the check
+ * describes it in words of its own.
+ */
+function quote(text: Text, line: number, quoted: string): string {
+  const old = readSnippet(quoted);
+  const from = tokenAt(text, line - 1);
+  const [at] = places(text, old, from, Math.min(text.tokens.length, from + QUOTE_TOKENS));
+  if (at === undefined) return quoted.includes(REDACTION_MARK) ? quoted : (text.raw[line - 1]?.trim() || quoted);
+  const more = old.start === undefined && text.right[at + old.tokens.length - 1] !== undefined;
+  return `${text.left[at] === undefined ? "" : "... "}${quoted}${more ? " ..." : ""}`;
+}
+
+export function toFinding(path: string, hit: Hit, text: Text): Finding {
   const r = hit.rule;
-  const snippet = hit.snippet === undefined ? undefined : clip(hit.snippet.trim(), 200);
+  const quoted = (line: number, s: string): string => clip((hit.anchor ? s : quote(text, line, s.trim())).trim(), 200);
+  const snippet = hit.snippet === undefined ? undefined : quoted(hit.line, hit.snippet);
   const f: Finding = {
     fingerprint: fingerprint({ kind: "config", ruleId: r.id, path, matched: hit.matched }),
     kind: "config",
@@ -45,7 +67,7 @@ export function toFinding(path: string, hit: Hit): Finding {
     description: hit.detail ? `${r.description} ${hit.detail}` : r.description,
     severity: hit.severity ?? r.severity,
     confidence: r.confidence ?? 0.9,
-    location: { path, startLine: hit.line, ...(snippet ? { snippet } : {}), ...(hit.anchor ? { anchor: true } : {}) },
+    location: { path, startLine: hit.line, ...(snippet ? { snippet } : {}), ...(hit.anchor ? { anchor: true } : {}), ...(hit.restsOn?.length ? { restsOn: hit.restsOn.map((l) => quoted(l.line, l.text)) } : {}) },
     fix: { type: "edit", summary: r.remediation, automatable: false },
     source: CONFIG_SOURCE,
   };
@@ -62,8 +84,8 @@ function clip(s: string, n: number): string {
 
 /** Keeps the first few characters of a secret value and masks the rest. */
 export function redactValue(value: string): string {
-  if (value.length <= 4) return "****";
-  return value.slice(0, 2) + "*".repeat(Math.min(12, value.length - 2));
+  if (value.length <= 4) return REDACTION_MARK;
+  return value.slice(0, 2) + "*".repeat(Math.max(REDACTION_MARK.length, Math.min(12, value.length - 2)));
 }
 
 /** Image reference check shared by Dockerfile, Kubernetes and Compose rules. */

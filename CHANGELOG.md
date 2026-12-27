@@ -25,7 +25,7 @@ Now `hold`, with the file named in the sca coverage detail:
 - A lockfile that refers to a package it does not list, now also for what installed packages need (npm, bun, yarn 1 and Bundler).
 - A manifest with unpinned dependencies that was not looked at before: excluded, too large, UTF-16, a symlink, or committed although `.gitignore` lists it. Also `gems.rb`, `packages.config`, `Directory.Build.props` and `Directory.Build.targets`, and more ways to write a Gradle, Maven or .NET dependency.
 - A nested project under a lockfile that cannot be read and was accepted by an ignore, unless the workspace lists it.
-- A requirements file with requirements that are not pinned to an exact version.
+- A requirements file with requirements that are not pinned to an exact version, or only behind an environment marker.
 - An advisory service answer that cannot be read. It counted as "no advisories".
 
 To accept one of these, add an ignore to `.blackfortress.json`:
@@ -51,14 +51,18 @@ Manifests and unpinned requirements in test, example, documentation and template
 - `coverage.incompleteFiles`, a new optional field, names files a scanner did not take in full although it ran. `bf verify`, `bf fix` and `bf routine` no longer count a finding as fixed when it vanished from such a file, for example because a lockfile became unreadable under an ignore that accepts that, or because the line was padded past the length limit. They say `unconfirmed`, and `bf verify` holds.
 - The routine report lists findings in the new order, marks exploited ones and says whether the list could be read. It closes dependency findings when the last lockfile is gone. `bf fix` and `bf fix-plan` say when the list could not be read or is old.
 - "Fixed" is only said where it is shown: the lockfile was read, has the package in a version that is not reported, and installs that version. Everything else that a scan does not report any more, all findings in code, configuration and secrets among it, is "no longer reported", which says itself that it is no proof. `bf verify` still passes such a repair when the reported line changed. In the JSON output this is a new value `no-longer-reported` of `targets[].outcome` in `bf verify` and of `status` in `bf fix` (for a package that left the lockfile), and the new optional fields `diff.noLongerReported` in the history of `bf routine`, `noLongerReported` in the report of `bf fleet run` and `unproven` in its ledger. Exit codes do not change. See `docs/HARNESS.md`.
-- Two optional fields of a finding's location say more: `endLine` of a code finding is the last line it takes to report it, and `anchor` marks a line that only names the place, such as the `FROM` of a Dockerfile without `USER`.
-- `coverage.notCompared`, a new optional field, names the packages in a lockfile that come from a git or web address, which no advisory is compared with. They were only counted.
+- Three optional fields of a finding's location say more: `endLine` of a code finding is the last line it takes to report it, `anchor` marks a line that only names the place, such as the `FROM` of a Dockerfile without `USER`, and `restsOn` has further lines it takes, such as the ports beside an open address range. The snippets of configuration findings quote the file, with "..." where the line has more words.
+- `bf verify --base-ref REF`, and `baseRef` in the MCP tool `verify_fix`: the commit before the change. The scan result has the commit it was made at (`inputs.gitHead`, optional), and reported lines are compared with that one.
+- `coverage.notCompared`, a new optional field, names the packages in a lockfile that come from a git or web address, which no advisory is compared with. They were only counted. The Markdown report lists the first of them.
 - `coverage.notRead` in the scan result names the files that were not checked. The summary line of `bf scan` and `bf check` names them too. `bf verify` and `bf fix` confirm a fix although such files exist when none of them changed since the baseline.
-- Format support: bun.lock version 2, yarn berry metadata up to version 10, and pnpm lockfiles that hold two YAML documents. Both documents are read.
+- Format support: bun.lock versions 2 and 3, yarn berry metadata up to version 10, and pnpm lockfiles that hold two YAML documents. Both documents are read.
 
 ### Fixed
 
-- A carriage return alone ends a line for the code rules. Code after a comment that ended in one was taken for part of the comment.
+- A carriage return alone ends a line for the code and configuration rules, and U+2028 or U+2029 ends a line comment in JavaScript. Code after such a comment was taken for part of it.
+- A Kubernetes manifest with quoted keys is checked, and one with `{{ name }}` in a comment is no template. A real template is named in `coverage.incompleteFiles`.
+- `USER` inside a here document of a Dockerfile is not taken for the instruction.
+- `bf routine` no longer closes a finding whose file is there and is not scanned any more.
 - A few lockfile entries no longer hold a scan: an old npm release whose file name has zeros in front of a number, and a yarn 1 entry that an alias in its key replaces.
 - An error in `.blackfortress.json` names the file, not only the setting.
 - A requirement with thousands of spaces in it no longer takes seconds or minutes to read.

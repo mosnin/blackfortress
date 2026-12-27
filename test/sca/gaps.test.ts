@@ -302,6 +302,8 @@ test("dependencies without a lockfile are partial and named", async () => {
     ["build.gradle", { "build.gradle": "dependencies {\n  special deps.a\n}\n" }, /declares 1/],
     ["Pipfile", { Pipfile: '[[source]]\nurl = "x"\n[docs]\nsphinx = "*"\n' }, /declares 1/],
     ["requirements.txt", { "requirements.txt": "flask>=2\nb==1.0\nrequests[socks]\nc (>=1) ; python_version > '3'\n" }, /3 requirements without an exact version/],
+    // Where the marker does not hold, pip takes any version.
+    ["requirements.txt", { "requirements.txt": 'a\na==1.0 ; python_version < "3"\n' }, /1 requirement without an exact version/],
   ];
   for (const [path, files, why] of cases) {
     const c = await coverage(files);

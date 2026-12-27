@@ -1,6 +1,6 @@
 # The BlackFortress meta-harness
 
-The harness turns scan results into work an agent can do safely, and refuses to call that work done until a re-scan proves it. It lives in `src/harness/` and is reached through the `bf` command and the MCP tools. Its library entry point is `src/harness/index.ts`.
+The harness turns scan results into work an agent can do safely, and refuses to call that work done until a re-scan has checked it. It lives in `src/harness/` and is reached through the `bf` command and the MCP tools. Its library entry point is `src/harness/index.ts`.
 
 ## The loop
 
@@ -29,7 +29,7 @@ For npm and pnpm dependencies, `bf fix` does the whole loop on its own, per pack
 
 ## Fix verification (`verifyFix(opts)`)
 
-Inputs: `root`, `baseline` (path), optional `baselineSha256` (the pin), `targets` (fingerprints; default every active baseline finding at or above `failOn`), `failOn` (the strictest of this option, the working-tree policy, the policy committed at `baseRef` and the baseline; no single editable input can lower the bar), `runCommands`, `commandTimeoutMs` (default 10 minutes per command), `baseRef` (default `HEAD`), `evidenceRoot` (where the evidence is written, default `root`), `beforeCommands` (a setup step that runs after the security checks pass and before the verify commands; an error rejects). `bf fix` uses the last two to verify a temporary work tree.
+Inputs: `root`, `baseline` (path), optional `baselineSha256` (the pin), `targets` (fingerprints; default every active baseline finding at or above `failOn`), `failOn` (the strictest of this option, the working-tree policy, the policy committed at `baseRef` and the baseline; no single editable input can lower the bar), `runCommands`, `commandTimeoutMs` (default 10 minutes per command), `baseRef` (default `HEAD`; `--base-ref` on the command line, `baseRef` in MCP), `evidenceRoot` (where the evidence is written, default `root`), `beforeCommands` (a setup step that runs after the security checks pass and before the verify commands; an error rejects). `bf fix` uses the last two to verify a temporary work tree.
 
 Checks, in order. Any **rejection** makes the verdict `rejected`; otherwise any **hold** makes it `hold`; otherwise `verified`.
 
@@ -43,7 +43,7 @@ Checks, in order. Any **rejection** makes the verdict `rejected`; otherwise any 
 | A target is absent, but its file still exists and is no longer scanned (new exclude, new `.gitignore` entry, padded past the size limit). | Reject: "hidden instead of fixed". |
 | A target is absent, but the scanner that finds it did not run fully. | Hold: unconfirmed. Only a note when all that is missing are dependency files that were unread in the baseline too, did not change since, and are not the file of the target. |
 | A target is absent and its scanner ran, but did not take all of its file in (`coverage.incompleteFiles`), and the baseline did not leave out the same part. | Hold: unconfirmed. |
-| A code, configuration or secret target is absent, but the reported line still stands in its file or in one that changed since `baseRef`. | Hold: unconfirmed. |
+| A code, configuration or secret target is absent, but the reported line still stands in its file or in one that changed since the baseline, or a file that changed is too large or no text and could have it. | Hold: unconfirmed. |
 | A dependency or license target is absent, but the version it was reported for is still installed, or the entry of the package downloads something else than it states. | Hold: unconfirmed. |
 | Any other target that is absent. | Passes, as `fixed` where that is shown and as `no-longer-reported` with a note where it is not. See below. |
 | No new active finding at or above `failOn`. | Reject for each new one. |
@@ -65,9 +65,11 @@ The scanners match lines and versions. That a report ended is evidence, not proo
 - `no-longer-reported`: the scanner looked and does not report it any more. This is what a repair of code, configuration or a secret gets, a package that left the lockfile or comes from an address that no advisory is compared with, a Composer package (`composer.lock` names a commit, not a version), a license, and a finding only an external scanner made. It passes, and a note says why it is no proof. Whoever reports such a result should use the same words.
 - `unconfirmed`: it says nothing, and the verdict is `hold`.
 
-A reported line still stands when its words and signs are found in the same order. White space, quotes, commas, semicolons, parentheses and backslashes are left out, because formatters move them, and a comment sign in front or a comment behind changes nothing. A further word on the line does: `yaml.load(f, Loader=yaml.SafeLoader)` is a repair of `yaml.load(f)`. So does another sign, because a query with a placeholder has the same words as the one that was glued together. When the same line stands elsewhere too, it counts only when none of them went away.
+A reported line still stands when its words and signs are found in the same order. White space, quotes, commas, semicolons, parentheses and backslashes are left out, because formatters move them, and a comment sign in front or a comment behind changes nothing. A further word on the line does: `yaml.load(f, Loader=yaml.SafeLoader)` is a repair of `yaml.load(f)`. That is so on the next line too while a bracket of the call is open. So does another sign, because a query with a placeholder has the same words as the one that was glued together. When it takes further lines to report something, all of them have to stand: `location.restsOn` has them, such as the ports beside an open address range, or the import that says which `rand` is meant. When the same line stands elsewhere too, it counts only when none of them went away.
 
-The earlier line is read from `baseRef`, when a scan of the file there gives the same finding, and otherwise from the snippet in the baseline. A masked secret is then known by its first characters only. Findings whose line only names the place (`location.anchor`: a Dockerfile without `USER`, a container without limits) are repaired beside it and are not looked for. For a call over several lines, the lines up to the one the rule needs count as the reported line (`location.endLine`).
+The files that changed are those since the commit the baseline was scanned at (`inputs.gitHead`), or since `baseRef` when the baseline does not name one or the repository does not have it. So a repair that is already committed is looked at as well. Files that bf writes itself below `.blackfortress/` are left out, and other files there are not. A changed file over 2 MiB, or one that is no text, holds only when it has every word of the line.
+
+The earlier line is read from that commit, when a scan of the file there gives the same finding, and otherwise from the snippet in the baseline. A masked secret is then known by its first characters only, and of a call over several lines only the first. Findings whose line only names the place (`location.anchor`: a Dockerfile without `USER`, a container without limits) are repaired beside it and are not looked for. For a call over several lines, the lines up to the one the rule needs count as the reported line (`location.endLine`).
 
 A repair that leaves the reported line as it is, by a check above it for example, holds. A person has to look at it.
 
@@ -86,7 +88,9 @@ Each run writes `.blackfortress/evidence/<n>.json`, `<n>.md` and `<n>.scan.json`
 - Untracked test files deleted during the fix (git does not know them).
 - Behaviour the verify commands do not exercise.
 - Whether a secret was rotated at the provider. That needs a person.
-- A fix made in a commit that is already part of `baseRef`. Pass the commit the baseline was taken at as `baseRef` when the agent commits as it goes.
+- Protected files, commands and the policy changed in a commit that is already part of `baseRef`. Pass the commit the baseline was taken at as `--base-ref` when the agent commits as it goes.
+- Code that moved into a file git ignores, or into a submodule. It is not in the change that git shows.
+- Whether the new code is right. A line that was rewritten into another risky form, which no rule knows, counts as changed.
 
 ## Routine runs (`runRoutine(opts)`)
 

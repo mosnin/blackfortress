@@ -15,7 +15,7 @@ The manifest is checked by `test/integrations/admetos.test.ts`, which restates t
 
 Admetos gives each product one job a stranger can name in a sentence, and nothing is built in one product that another owns.
 
-- **BlackFortress answers one question: is this software safe to ship?** It finds vulnerable dependencies, exposed secrets, risky code and configuration, and license conflicts, proposes fixes, and proves each fix with a re-scan. Its records are findings (`finding`, a `work` item) and scans (`scan`, a `run`).
+- **BlackFortress answers one question: is this software safe to ship?** It finds vulnerable dependencies, exposed secrets, risky code and configuration, and license conflicts, proposes fixes, and checks each fix with a re-scan. Its records are findings (`finding`, a `work` item) and scans (`scan`, a `run`).
 - **Symbolic owns the release gate.** BlackFortress does not run a second gate. Symbolic reads the BlackFortress scan result (the verdict, coverage, `resultSha256`) as one input to its own gate, the same way it reads test evidence. A `scan.completed` event with verdict `fail` or `hold` is what a Symbolic gate criterion checks; `hold` means coverage was incomplete, so a clean result proves nothing.
 - **Operate receives findings as work.** An open finding is a `work` item with an owner, so it shows up in Operate's inbox next to every other thing that needs a person. BlackFortress keeps the finding's detail; Operate keeps the assignment and the conversation about it.
 - **Govern decides what agents may do.** BlackFortress declares what each MCP tool does (below); the gateway and Govern apply the policy. BlackFortress does not keep its own agent permissions.
@@ -70,7 +70,7 @@ Today each Admetos repository runs Snyk by hand or in a workflow (`platform/docs
 | `.snyk` excludes | `.blackfortress.json` `exclude` |
 | High and critical block | `failOn: "high"`, the default |
 | Weekly monitor snapshot | A scheduled run of the GitHub Action, or a scan on each `github.push` event once hosted |
-| Fix pull requests | `bf fix` makes one local branch per vulnerable npm or pnpm package and proves it with a re-scan. It pushes and opens a draft pull request only when a person or workflow passes `--open-pr`. Nothing opens pull requests on its own, and nothing merges them. Other ecosystems get commands from `bf fix-plan` |
+| Fix pull requests | `bf fix` makes one local branch per vulnerable npm or pnpm package and checks it with a re-scan. It pushes and opens a draft pull request only when a person or workflow passes `--open-pr`. Nothing opens pull requests on its own, and nothing merges them. Other ecosystems get commands from `bf fix-plan` |
 
 Per repository, once the `bf` command and the GitHub Action are released:
 

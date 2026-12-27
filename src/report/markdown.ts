@@ -62,6 +62,11 @@ function coverageTable(r: ScanResult): string[] {
     );
   }
   if (r.coverage.length === 0) lines.push("| (none) | | | | |");
+  const uncompared = r.coverage.flatMap((c) => c.notCompared ?? []);
+  if (uncompared.length > 0) {
+    const named = uncompared.slice(0, MAX_PLACES).map((p) => `${code(p.name)} in ${code(p.path)} from ${code(truncate(p.from, 200))}`);
+    lines.push("", `No advisory is compared with these packages, so nothing is known about them: ${named.join(", ")}${uncompared.length > named.length ? ` and ${uncompared.length - named.length} more` : ""}.`);
+  }
   return lines;
 }
 

@@ -99,6 +99,12 @@ export interface Location {
    * the line as it is. Additive, optional.
    */
   anchor?: true;
+  /**
+   * Further lines it takes to report this, as they stand in the file: the
+   * ports beside an open address range, the import that says which package a
+   * name is from. Changing one of them can be the repair. Additive, optional.
+   */
+  restsOn?: string[];
 }
 
 export interface FixSuggestion {
@@ -213,6 +219,8 @@ export interface ScanInputs {
   advisorySource: "network" | "cache" | "offline" | "mixed";
   /** What discovery left out, so a clean result is not mistaken for full coverage. Additive, optional. */
   notScanned?: NotScannedCounts;
+  /** The commit that was checked out. Additive, optional. */
+  gitHead?: string;
   /** What the order of findings is based on. Never affects the verdict. Additive, optional. */
   prioritization?: { exploited: ExploitedCatalog };
 }

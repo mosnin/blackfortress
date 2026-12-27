@@ -34,10 +34,12 @@ interface LexSpec {
   hashBracketIsCode: boolean;
   /** `=begin` / `=end` block comments (Ruby). */
   rubyBlocks: boolean;
+  /** A line comment also ends at LINE_SEPARATOR. */
+  separators?: true;
 }
 
 const SPECS: Record<LexLang, LexSpec> = {
-  js: { lineComments: ["//"], blockComments: [["/*", "*/"]], quotes: ['"', "'", "`"], multiline: new Set(["`"]), raw: new Set(), hashNeedsSpace: false, hashBracketIsCode: false, rubyBlocks: false },
+  js: { separators: true, lineComments: ["//"], blockComments: [["/*", "*/"]], quotes: ['"', "'", "`"], multiline: new Set(["`"]), raw: new Set(), hashNeedsSpace: false, hashBracketIsCode: false, rubyBlocks: false },
   go: { lineComments: ["//"], blockComments: [["/*", "*/"]], quotes: ['"', "'", "`"], multiline: new Set(["`"]), raw: new Set(["`"]), hashNeedsSpace: false, hashBracketIsCode: false, rubyBlocks: false },
   java: { lineComments: ["//"], blockComments: [["/*", "*/"]], quotes: ['"""', '"', "'"], multiline: new Set(['"""']), raw: new Set(), hashNeedsSpace: false, hashBracketIsCode: false, rubyBlocks: false },
   php: { lineComments: ["//", "#"], blockComments: [["/*", "*/"]], quotes: ['"', "'"], multiline: new Set(['"', "'"]), raw: new Set(), hashNeedsSpace: false, hashBracketIsCode: true, rubyBlocks: false },
@@ -47,6 +49,9 @@ const SPECS: Record<LexLang, LexSpec> = {
 };
 
 type Mode = { kind: "code" } | { kind: "block"; end: string } | { kind: "string"; quote: string } | { kind: "rubyBlock" };
+
+/** Signs that end a line for JavaScript, and with it a comment, but not a string. Editors show them as a part of the line. */
+export const LINE_SEPARATOR = /[\u2028\u2029]/;
 
 /** Splits text into lines and lexes each one. */
 export function lexLines(text: string, lang: LexLang): LexedLine[] {
@@ -103,8 +108,8 @@ function lexLine(raw: string, spec: LexSpec, start: Mode): { line: LexedLine; mo
     }
     const lineComment = spec.lineComments.find((c) => raw.startsWith(c, i) && commentAllowed(raw, i, c, spec));
     if (lineComment !== undefined) {
-      for (let k = i; k < raw.length; k++) chars[k] = " ";
-      break;
+      while (i < raw.length && !(spec.separators && LINE_SEPARATOR.test(raw[i]!))) chars[i++] = " ";
+      continue;
     }
     const block = spec.blockComments.find(([open]) => raw.startsWith(open, i));
     if (block) {

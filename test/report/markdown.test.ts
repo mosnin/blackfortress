@@ -26,6 +26,13 @@ test("coverage table and severity counts", () => {
   assert.match(md, /\| medium \| 1 \| 1 \|/);
 });
 
+test("packages that no advisory is compared with are named", () => {
+  const r = sampleResult();
+  assert.ok(!toMarkdown(r).includes("No advisory is compared"));
+  r.coverage[0]!.notCompared = Array.from({ length: 22 }, (_, i) => ({ path: "yarn.lock", name: `a\`${i}`, from: "git.example.test/a" }));
+  assert.match(toMarkdown(r), /No advisory is compared with these packages, so nothing is known about them: `a'0` in `yarn\.lock` from `git\.example\.test\/a`, .* and 2 more\./);
+});
+
 test("findings grouped by kind with fix commands, most severe group first within kind", () => {
   const md = toMarkdown(sampleResult());
   assert.match(md, /### Vulnerable dependencies \(2\)/);

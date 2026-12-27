@@ -8,7 +8,7 @@
 import { readFileSync, statSync } from "node:fs";
 import { resolve } from "node:path";
 import { computeResultSha256 } from "./baseline.js";
-import { discoverFiles, emptyNotScanned } from "./discover.js";
+import { discoverFiles, emptyNotScanned, gitHead } from "./discover.js";
 import { sha256 } from "./hash.js";
 import {
   SCHEMA_VERSION,
@@ -393,6 +393,7 @@ function unionList(a: readonly string[] | undefined, b: readonly string[] | unde
 export function redactFinding(f: Finding): Finding {
   const out: Finding = { ...f, title: redactSecretsInText(f.title), description: redactSecretsInText(f.description) };
   if (f.location?.snippet !== undefined) out.location = { ...f.location, snippet: redactSecretsInText(f.location.snippet) };
+  if (out.location?.restsOn) out.location = { ...out.location, restsOn: out.location.restsOn.map((l) => redactSecretsInText(l)) };
   if (f.fix) {
     out.fix = { ...f.fix, summary: redactSecretsInText(f.fix.summary) };
     if (f.fix.commands) out.fix.commands = f.fix.commands.map((c) => redactSecretsInText(c));
@@ -472,6 +473,7 @@ function mergePackages(lists: readonly (PackageRef[] | undefined)[]): PackageRef
         if (prev.license === undefined && p.license !== undefined) prev.license = p.license;
         if (prev.direct === undefined && p.direct !== undefined) prev.direct = p.direct;
         if (prev.path === undefined && p.path !== undefined) prev.path = p.path;
+        if (!p.conditional) delete prev.conditional;
       }
     }
   }
@@ -558,6 +560,7 @@ export async function runScan(root: string, opts: Partial<ScanOptions> = {}, hoo
   const notScanned = emptyNotScanned();
   const unreadLockfiles: UnreadFile[] = [];
   const withheldManifests: WithheldFile[] = [];
+  const head = gitHead(absRoot);
   const files = discoverFiles(absRoot, policy, { log, stats: notScanned, unread: unreadLockfiles, withheld: withheldManifests });
   const ctx: ScanContext = { root: absRoot, files, policy, options, unreadLockfiles, withheldManifests, now, log };
 
@@ -633,6 +636,7 @@ export async function runScan(root: string, opts: Partial<ScanOptions> = {}, hoo
     notScanned,
     prioritization: { exploited: catalog },
   };
+  if (head !== null) inputs.gitHead = head;
   const result: ScanResult = {
     schema: SCHEMA_VERSION,
     tool: { name: "blackfortress", version: VERSION },

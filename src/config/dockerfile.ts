@@ -82,6 +82,8 @@ export function isDockerfilePath(path: string): boolean {
 export function parseDockerfile(text: string): DockerInstruction[] {
   const lines = text.split(/\r?\n/);
   const out: DockerInstruction[] = [];
+  /** The last line with each text, as it is and without tabs in front. */
+  let ends: Map<string, number>[] | undefined;
   let buf = "";
   let start = 0;
   for (let i = 0; i < lines.length; i++) {
@@ -95,6 +97,15 @@ export function parseDockerfile(text: string): DockerInstruction[] {
       continue;
     }
     buf += t;
+    // The lines of a here document belong to the instruction. Without its end there is none.
+    for (const m of /^(?:RUN|COPY|ADD)\s/i.test(buf) ? buf.matchAll(/(?<=\s)\d*<<(-?)(["']?)([A-Za-z_][\w.-]*)\2(?=\s|$)/g) : []) {
+      ends ??= [new Map(lines.map((l, n) => [l, n])), new Map(lines.map((l, n) => [l.replace(/^\t+/, ""), n]))];
+      if ((ends[m[1] ? 1 : 0]!.get(m[3]!) ?? -1) <= i) break;
+      let end = i + 1;
+      while ((m[1] ? lines[end]!.replace(/^\t+/, "") : lines[end]) !== m[3]) end++;
+      if (/^RUN/i.test(buf)) buf += lines.slice(i + 1, end).map((l) => `; ${l.trim()}`).join("");
+      i = end;
+    }
     pushInstruction(out, buf, start);
     buf = "";
   }
@@ -252,11 +263,13 @@ function tokenize(s: string): string[] {
 }
 
 function checkEnv(i: DockerInstruction, hits: Hit[]): void {
-  for (const { name, value } of parseAssignments(i.keyword, i.args)) {
+  const pairs = parseAssignments(i.keyword, i.args);
+  const sign = i.args.startsWith(`${pairs[0]?.name}=`) ? "=" : " ";
+  for (const [n, { name, value }] of pairs.entries()) {
     if (value === undefined || value.trim() === "") continue;
     if (!SECRET_NAME.test(name) || PUBLIC_KEY_NAME.test(name)) continue;
     if (/^\$\{?\w+\}?$/.test(value.trim())) continue;
     if (/^(changeme|change_me|placeholder|xxx+|<.*>|none|null|false|true)$/i.test(value.trim())) continue;
-    hits.push({ rule: DOCKER_RULES.secretEnv, line: i.line, snippet: `${i.keyword} ${name}=${redactValue(value)}`, matched: `${i.keyword}:${name}`, detail: `Variable ${name} has a literal value.` });
+    hits.push({ rule: DOCKER_RULES.secretEnv, line: i.line, snippet: `${n === 0 ? `${i.keyword} ` : ""}${name}${sign}${redactValue(value)}`, matched: `${i.keyword}:${name}`, detail: `Variable ${name} has a literal value.` });
   }
 }
