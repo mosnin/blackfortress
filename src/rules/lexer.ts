@@ -7,8 +7,10 @@
 // but it knows where a quote or a comment sign means nothing: in a regular
 // expression, in the text of JSX and in the HTML around PHP. Taken for the
 // start of a string or a comment, such a sign would hide the code behind it.
-// The text of such a place stays in `code`, so that a wrong guess about it
-// hides nothing either. Heredocs are not known.
+// The text of such a place stays in `code`. It counts as a string only where the
+// guess is certain, in the HTML around PHP and in most regular expressions of
+// Ruby, so that a wrong guess hides nothing either. Of heredocs only the end is
+// known, and only in PHP.
 
 export type LexLang = "js" | "python" | "go" | "ruby" | "php" | "java" | "shell";
 
@@ -82,6 +84,8 @@ interface State {
   /** The last word or sign, and whether an expression can end with it. */
   last: string;
   value: boolean;
+  /** What ends the heredoc that is open (PHP). */
+  heredoc?: string;
 }
 
 /** Splits text into lines and lexes each one. `jsx`: whether a tag can stand where JavaScript has an expression. */
@@ -94,7 +98,8 @@ export function lexLines(text: string, lang: LexLang, jsx = true): LexedLine[] {
 /** What means nothing in a language without regular expressions. */
 const PLAIN = /[^'"`#/?]+/y;
 const WORD = /\d[\w.]*|[\w$\u00aa-\u1fff\u2070-\uffff]+/y;
-const PHP_OPEN = /<\?(?!xml)(?:php|=)?/gi;
+const PHP_OPEN = /<\?(?!xml(?:\s|$))(?:php|=)?/gi;
+const HEREDOC = /(?<!<)<<<[ \t]*(["']?)([\w\x80-\uffff]+)\1$/;
 const JSX_SIGN = /[{}<]/g;
 /** How often a line is searched for the end of a regular expression in vain, which keeps the work linear. */
 const MAX_VAIN = 20;
@@ -123,6 +128,13 @@ function lexLine(raw: string, s: State): LexedLine {
     }
     s.value = false;
   }
+  if (s.heredoc !== undefined) {
+    const text = raw.trimStart();
+    if (text.startsWith(s.heredoc) && !/[\w\x80-\uffff]/.test(text[s.heredoc.length] ?? "")) {
+      s.heredoc = undefined;
+      s.mode = { kind: "code" };
+    }
+  }
   const inString = new Uint8Array(raw.length);
   let chars: string[] | undefined;
   const erase = (from: number, to: number): number => {
@@ -144,7 +156,9 @@ function lexLine(raw: string, s: State): LexedLine {
       continue;
     }
     if (mode.kind === "html") {
+      const start = i;
       i = indexOf(PHP_OPEN, raw, i);
+      inString.fill(1, start, i);
       if (i === raw.length) break;
       i = PHP_OPEN.lastIndex;
       s.mode = { kind: "code" };
@@ -203,21 +217,27 @@ function lexLine(raw: string, s: State): LexedLine {
     } else if (inTag) {
       i += tagSign(s, raw, i);
     } else if (spec.beforeRegex) {
-      const end = vain < MAX_VAIN && regexCanStart(s, raw, i) ? regexEnd(raw, i, s.lang) : undefined;
+      const end = vain < MAX_VAIN && regexCanStart(s, raw, i) ? regexEnd(raw, i, s) : undefined;
       if (end === -1) vain++;
       if (end !== undefined && end > 0) {
         // A quote in it is none, also for a rule that looks for one.
-        for (; i < end; i++) if (spec.quotes.includes(raw[i]!)) inString[i] = 1;
+        if (s.lang === "ruby" && regexIsCertain(s, raw, i, end)) markPattern(raw, i, end, inString);
+        else for (let k = i; k < end; k++) if (spec.quotes.includes(raw[k]!)) inString[k] = 1;
+        i = end;
         s.value = true;
         s.last = "/";
       } else i += sign(s, raw, i);
-    } else if (s.lang === "php" && raw.startsWith("?>", i)) {
+    } else if (s.lang === "php" && s.heredoc === undefined && raw.startsWith("?>", i)) {
       i += 2;
       s.mode = { kind: "html" };
     } else i++;
   }
   if (s.mode.kind === "string" && !escapedEnd && !spansLines(s.mode, spec)) s.mode = { kind: "code" };
   const code = (chars?.join("") ?? raw).trimEnd();
+  if (s.lang === "php" && s.heredoc === undefined) {
+    const start = HEREDOC.exec(code);
+    if (start !== null && inString[start.index] !== 1) s.heredoc = start[2];
+  }
   return { raw, code, inString: inString.subarray(0, code.length) };
 }
 
@@ -237,13 +257,15 @@ function stringEnd(raw: string, i: number, quote: string, escapes: boolean, temp
 function word(s: State, raw: string, i: number): number {
   let at = i;
   while (raw[at] === " " || raw[at] === "\t") at++;
-  const n = lengthAt(WORD, raw, at);
+  let n = lengthAt(WORD, raw, at);
   if (n > 0) {
+    // The name of a method in Ruby can end with one of these: `empty?`.
+    if (s.lang === "ruby" && /[?!]/.test(raw[at + n] ?? "") && raw[at + n + 1] !== "=") n++;
     const w = raw.slice(at, at + n);
     // The name of a member can be any word.
-    const member = s.last === ".";
+    const member = s.last === "." || s.last === "@";
     s.value = member || !s.spec.beforeRegex!.has(w);
-    s.last = member ? `.${w}` : w;
+    s.last = member ? s.last + w : w;
   }
   return at + n - i;
 }
@@ -334,8 +356,10 @@ function tagSign(s: State, raw: string, i: number): number {
 /** Whether a slash, or `%r` in Ruby, can start a regular expression and is no division. */
 function regexCanStart(s: State, raw: string, i: number): boolean {
   if (s.lang === "ruby") {
-    // An argument without parentheses: `split /,/`.
-    const argument = /[\w$]$/.test(s.last) && /\s/.test(raw[i - 1] ?? "");
+    // The end of a tag in a text, the character `?/` and the symbol `:/`.
+    if (/(?:[<?]|(?<!\w):)$/.test(raw.slice(Math.max(0, i - 2), i))) return false;
+    // An argument without parentheses: `split /,/`. A variable and a number take none.
+    const argument = /^[^@$\d]/.test(s.last) && /[\w?!]$/.test(s.last) && /\s/.test(raw[i - 1] ?? "");
     if (raw[i] === "%") return /^%r[^\w\s]/.test(raw.slice(i, i + 3)) && (!s.value || argument);
     return raw[i] === "/" && (!s.value || (argument && !/[\s=]/.test(raw[i + 1] ?? " ")));
   }
@@ -345,7 +369,7 @@ function regexCanStart(s: State, raw: string, i: number): boolean {
 const CLOSING: Record<string, string> = { "{": "}", "(": ")", "[": "]", "<": ">" };
 
 /** The end of the regular expression that starts at `i`, or -1 when it has none on this line. */
-function regexEnd(raw: string, i: number, lang: LexLang): number {
+function regexEnd(raw: string, i: number, { lang, value }: State): number {
   const start = raw[i] === "%" ? i + 2 : i;
   const open = raw[start]!;
   const close = CLOSING[open] ?? open;
@@ -356,6 +380,8 @@ function regexEnd(raw: string, i: number, lang: LexLang): number {
   for (let k = start + 1; k < raw.length; k++) {
     const c = raw[k];
     if (c === "\\") k++;
+    // Behind a value it is an argument, or two divisions. Those are more likely to have the end of a statement between them.
+    else if (value && c === ";") return -1;
     else if (lang === "js" && (inClass ? c === "]" : c === "[")) inClass = !inClass;
     else if (inClass) continue;
     else if (braces > 0) braces += c === "{" ? 1 : c === "}" ? -1 : 0;
@@ -363,11 +389,73 @@ function regexEnd(raw: string, i: number, lang: LexLang): number {
       braces = 1;
       k++;
     } else if (c === close && depth-- === 0) {
+      if (lang === "ruby" && !bracketsMatch(raw, start + 1, k)) return -1;
       const flags = /^[a-z]*(?![\w$])/.exec(raw.slice(k + 1, k + 20));
       return flags ? k + 1 + flags[0].length : -1;
     } else if (c === open) depth++;
   }
   return -1;
+}
+
+/** Where the code ends whose "#{" is at `i`, or `end`. */
+function codeEnd(raw: string, i: number, end: number): number {
+  let k = i + 2;
+  for (let braces = 1; k < end && braces > 0; k++) braces += raw[k] === "{" ? 1 : raw[k] === "}" ? -1 : 0;
+  return k;
+}
+
+/**
+ * Whether the parentheses in a pattern of Ruby match, as they have to. In
+ * `%(a, /b); c("d/e")` they do not, so there is none. `all`: the other brackets
+ * too, which a pattern can have alone.
+ */
+function bracketsMatch(raw: string, i: number, end: number, all = false): boolean {
+  let parens = 0;
+  let braces = 0;
+  let classes = 0;
+  for (let k = i; k < end; k++) {
+    const c = raw[k];
+    if (c === "\\") k++;
+    else if (c === "#" && raw[k + 1] === "{") k = codeEnd(raw, k, end) - 1;
+    else if (c === "[") {
+      classes++;
+      // A bracket that closes nothing yet is a character of the class.
+      if (raw[k + 1] === "^") k++;
+      if (raw[k + 1] === "]") k++;
+    } else if (classes > 0) classes -= c === "]" ? 1 : 0;
+    else if (c === "(") parens++;
+    else if (c === ")" && --parens < 0) return false;
+    else if (c === "{") braces++;
+    else if (all && (c === "]" || (c === "}" && --braces < 0))) return false;
+  }
+  return parens === 0 && (!all || (braces === 0 && classes === 0));
+}
+
+/** Whether what stands at `i` can be nothing but a regular expression: behind one of these signs, or behind a word that is no value. */
+function regexIsCertain(s: State, raw: string, i: number, end: number): boolean {
+  let k = i - 1;
+  while (raw[k] === " " || raw[k] === "\t") k--;
+  const sign = /[\w(,=~[{|&]/.test(raw[k] ?? "") || raw.startsWith("=>", k - 1) || (raw[k] === ":" && k < i - 1);
+  return !s.value && sign && bracketsMatch(raw, ...patternIn(raw, i, end), true);
+}
+
+/** Where the text of a pattern starts and ends, without what stands around it. */
+function patternIn(raw: string, i: number, end: number): [number, number] {
+  const start = i + (raw[i] === "%" ? 3 : 1);
+  return [start, raw.lastIndexOf(CLOSING[raw[start - 1]!] ?? raw[start - 1]!, end - 1)];
+}
+
+/** Marks the text of a pattern of Ruby like that of a string, but not the code in its "#{}". */
+function markPattern(raw: string, i: number, end: number, inString: Uint8Array): void {
+  const [start, stop] = patternIn(raw, i, end);
+  for (let k = start; k < stop; k++) {
+    if (raw[k] === "\\") inString[k++] = 1;
+    else if (raw[k] === "#" && raw[k + 1] === "{") {
+      k = codeEnd(raw, k, stop) - 1;
+      continue;
+    }
+    inString[k] = 1;
+  }
 }
 
 function commentAllowed(raw: string, i: number, marker: string, spec: LexSpec): boolean {

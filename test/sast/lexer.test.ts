@@ -132,18 +132,45 @@ test("a quote that is not closed on its line starts no string where a string end
 });
 
 test("ruby: a regular expression starts no string and no comment", () => {
-  for (const text of ["a =~ /#/; b", "a.split /#/; b", "when /#/ then b", "%r{a{1}/#}; b", "f %r!#!; b", "/#{a[/x/]}#/; b", "a / b / c"]) assert.equal(seen(text, "ruby"), text);
+  for (const text of ["a.split /#/; b", "a.match? /#/; b", "Then /#/ do", "f %r!#!; b", "/#{a[/x/]}#/; b", "a / b / c"]) assert.equal(seen(text, "ruby"), text);
   assert.equal(seen("a / b # c / d", "ruby"), "a / b");
   assert.equal(seen("a /'/\n/'/ =~ `b`", "ruby"), "a /_/\n/_/ =~ `_`");
 });
 
+test("ruby: the text of a regular expression is no code where nothing else can stand, and the code in it is", () => {
+  for (const [text, want] of [
+    ["a =~ /#x/i; b", "a =~ /__/i; b"],
+    ["a(/x(y|z)[(]{2}/)", "a(/____________/)"],
+    ["a(b, /x\\//)", "a(b, /___/)"],
+    ["a = %r{x{1}/#}; b", "a = %r{______}; b"],
+    ["[/x/, /y/]", "[/_/, /_/]"],
+    ["when /#x/ then b", "when /__/ then b"],
+    ["a && /x/ || /y/", "a && /_/ || /_/"],
+    ["{ a => /x/, b: /y/ }", "{ a => /_/, b: /_/ }"],
+  ] as const) assert.equal(seen(text, "ruby"), want);
+  assert.equal(seen("a = /x#{b({ c: 'd' })}y#{`e`}/", "ruby"), "a = /_#{b({ c: 'd' })}_#{`e`}/");
+  // It can be a division, a text or an argument, and brackets that do not match belong to none.
+  for (const text of ["a /x/", "/x/ =~ a", "a ? /x/ : b", "%(a, /b) + c(d /e)", "a = %{b, /c} + d / e"]) assert.equal(seen(text, "ruby"), text);
+});
+
+test("ruby: a division, a tag, a character and a symbol start no regular expression", () => {
+  for (const text of ["a.b? / 2; `_`; c / d", "a.b! / 2; `_`; c / d", "a /2; b = \"_\"; `_`", "a = @b /@c + \"_\"; `_`", "2 /a + \"_\"", "a = %(<b>c</b>); d(\"____\")", "a(?/, \"_\")", "a(:/, \"_\")"]) assert.equal(seen(text.replace(/_/g, "/"), "ruby"), text, text);
+  assert.equal(seen("a if b!=/'/", "ruby"), "a if b!=/_/");
+});
+
 test("php: what stands around the code has no strings and no comments", () => {
-  assert.equal(seen("<p>Don't # /*\n<?php a('b'); // c ?>it's<?= d ?>'\n<?xml '?>", "php"), "<p>Don't # /*\n<?php a('_');      ?>it's<?= d ?>'\n<?xml '?>");
+  assert.equal(seen("<p>Don't # /*\n<?php a('b'); // c ?>it's<?= d ?>'\n<?xml '?>", "php"), "_____________\n<?php a('_');      ?>____<?= d ?>_\n_________");
+  assert.equal(seen("<?xml_a($b); ?>", "php"), "<?xml_a($b); ?>");
   assert.equal(seen("<?php a('?>\n'); b", "php"), "<?php a('__\n'); b");
 });
 
+test("php: a heredoc ends with its word, and no code does in it", () => {
+  for (const start of ["<<<A", "<<< 'A'", "<<<\"A\""]) assert.deepEqual(lexLines(`<?php $a = ${start}\n<?php it's ?>\n AB\n  A; b();\n?>c`, "php").slice(3).map((l) => [l.code, l.inString.indexOf(1)]), [["  A; b();", -1], ["?>c", 2]], start);
+  assert.equal(seen("<?php $a = '<<<A\n'; ?>b\n<?php\n<<<<<<< A\n?>b", "php"), "<?php $a = '____\n'; ?>_\n<?php\n<<<<<<< A\n?>_");
+});
+
 test("lexing takes time in line with the length of the line, whatever is left open", () => {
-  const parts: [string, LexLang][] = [["/[", "js"], ["(/\\/", "js"], ["(/a/b", "js"], ["'\\", "js"], ["<a>{", "js"], ["(<T>(", "js"], ["`${", "js"], ["}{(", "js"], ["//\u2028", "js"], ["/#{", "ruby"], ["%r{", "ruby"], ["#?><?", "php"], ["/**/", "java"], ["'\\", "python"]];
+  const parts: [string, LexLang][] = [["/[", "js"], ["(/\\/", "js"], ["(/a/b", "js"], ["'\\", "js"], ["<a>{", "js"], ["(<T>(", "js"], ["`${", "js"], ["}{(", "js"], ["//\u2028", "js"], ["/#{", "ruby"], ["%r{", "ruby"], ["(/[#{", "ruby"], ["(/x(/", "ruby"], ["a /b;", "ruby"], ["a!", "ruby"], ["<<<", "php"], ["<<< A", "php"], ["#?><?", "php"], ["/**/", "java"], ["'\\", "python"]];
   const time = (part: string, lang: LexLang, n: number): number => {
     const t0 = process.cpuUsage();
     lexLines(part.repeat(n), lang);

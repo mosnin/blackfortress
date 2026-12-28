@@ -55,6 +55,14 @@ test("a sign in a regular expression, in JSX or in HTML hides no code", () => {
     ["a.jsx", "const A = () => <p><b>Don't</b><i dangerouslySetInnerHTML={{ __html: m }} /><b>Don't</b></p>;", "JS-XSS:1"],
     ["a.tsx", "const A = () => <p>/api/* and `</p>;\neval(x);", "JS-EVAL:2"],
     ["a.rb", "return if m =~ /[\"#]/; eval(params[:code])", "RB-EVAL:1"],
+    ["a.rb", "kb = f.size? / 1024; `gzip #{f} > /tmp/x`", "RB-CMD-INJECTION:1"],
+    ["a.rb", 'w = width /2; s = "a/b"; `ls #{x}`', "RB-CMD-INJECTION:1"],
+    ["a.rb", "x = @a /@b; `ls #{y}/z`", "RB-CMD-INJECTION:1"],
+    ["a.rb", 'x = %(<b>a</b>); system("rm /tmp/#{params[:f]}")', "RB-CMD-INJECTION:1"],
+    ["a.rb", 'x = %(a, /b); system("rm /tmp/#{params[:f]}")', "RB-CMD-INJECTION:1"],
+    ["a.rb", "return if m =~ /a#{eval(key)}b/", "RB-EVAL:1"],
+    ["a.rb", 'eval("%r{#{x}}")', "RB-EVAL:1"],
+    ["a.php", "<?php $a = <<<A\n<?php it's ?>\nA;\neval($x);", "PHP-EVAL:4"],
     ["a.php", "<p>Don't</p>\n<?php eval($x); ?>", "PHP-EVAL:2"],
     ["a.php", "<?php // what's this ?><p>Don't</p><?php eval($x); ?>", "PHP-EVAL:1"],
     ["a.py", "x = y \\' ; eval(x)", "PY-EVAL:1"],
@@ -67,6 +75,8 @@ test("a sign in a regular expression, in JSX or in HTML hides no code", () => {
     ["a.js", "const s = `eval(x) ${a} eval(x)`;"],
     ["a.jsx", "const A = () => <p>{/* eval(x) */}</p>;"],
     ["a.rb", 't.gsub(/[`*]/) { |c| "\\\\#{c}" }'],
+    ["a.rb", "match = details.match(/#{name}(?:[\\._\\s](parse|eval))?$/)"],
     ["a.php", "<?php $s = '\neval($x)\n'; # eval($x)"],
+    ["a.php", "<?php a(); ?>\n<button onclick=\"eval($(this).data('x'))\">\n<script>// it's\neval($x);</script>"],
   ] as const) assert.deepEqual(found(path, text), [], text);
 });
