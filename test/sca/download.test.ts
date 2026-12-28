@@ -69,6 +69,9 @@ test("npm: what only looks like the release does not belong to it", () => {
     "https://files.example.invalid/a/-/a-1.0.0.tgz/x.tgz",
     "https://files.example.invalid/a/-/a-1.0.0.tgz%2f..%2f..%2f..%2fx.tgz",
     "https://files.example.invalid/@evil/a/-/a-1.0.0.tgz",
+    "https://files.example.invalid/old.tgz/a/-/a-1.0.0.tgz",
+    "https://files.example.invalid/OLD.TGZ;v=1/npm/a/1.0.0.tgz",
+    `https://files.example.invalid/old.zip/download/a/1.0.0/${HASH}`,
     "https://registry.npmjs.org/evil/a/-/a-1.0.0.tgz",
     "https://registry.npmjs.org/A/-/A-1.0.0.tgz",
     "https://npm.example.invalid/a/-/a-1.0.0.4.tgz",
@@ -79,6 +82,7 @@ test("npm: what only looks like the release does not belong to it", () => {
     "a/-/a-1.0.0.tgz",
     "https://%zz/a/-/a-1.0.0.tgz",
   ]) assert.ok(!npmDownload(url, a), url);
+  assert.ok(npmDownload("https://npm.example.invalid/lodash.zip/-/lodash.zip-4.2.0.tgz", { name: "lodash.zip", version: "4.2.0" }), "a package can be named like an archive");
 });
 
 test("Python: the file name names the project and the version, on any host", () => {
@@ -96,7 +100,7 @@ test("Python: the file name names the project and the version, on any host", () 
     assert.ok(pypiDownload(host + file, { name, version }), file);
     assert.ok(!pypiDownload(host + file, { name, version: "9.9" }) && !pypiDownload(host + file, { name: `${name}x`, version }), file);
   }
-  for (const file of ["", "old.zip", "a-1.0.exe", "a.whl", "b-1.0-a-1.0.tar.gz", `a-${"-".repeat(600)}1.0.zip`]) assert.ok(!pypiDownload(host + file, { name: "a", version: "1.0" }), file);
+  for (const file of ["", "old.zip", "a-1.0.exe", "a.whl", "b-1.0-a-1.0.tar.gz", "a-0.9.tar.gz/a-1.0.tar.gz", "a-0.9-py3-none-any.whl/a-1.0-py3-none-any.whl", "a-0.9.zip/files/a-1.0.zip", `a-${"-".repeat(600)}1.0.zip`]) assert.ok(!pypiDownload(host + file, { name: "a", version: "1.0" }), file);
 });
 
 const WORDPRESS = { source: "github.com/WordPress/WordPress.git", reference: undefined, sourceReference: "7.2" };
@@ -406,6 +410,7 @@ test("composer: more places that give a package out", () => {
     ["https://registry.npmjs.org/x/-/x-1.2.3.tgz", { name: "npm-asset/x", version: "1.2.3" }, "1.2.4"],
     ["https://registry.npmjs.org/@s/x/-/x-1.2.3-RC.1.tgz", { name: "npm-asset/s--x", version: "1.2.3-RC.1" }, "1.2.4"],
     ["https://connect.advancedcustomfields.com/v2/plugins/composer_download?s=composer&p=pro&t=6.8.10", { name: "wpengine/advanced-custom-fields-pro", version: "6.8.10" }, "6.8.1"],
+    ["https://connect.advancedcustomfields.com/index.php?p=pro&a=download&k=abc&t=6.8.10", { name: "wpengine/advanced-custom-fields-pro", version: "6.8.10" }, "6.8.1"],
     ["https://downloads.wordpress.org/translation/core/7.1.5/en_GB.zip", { name: "koodimonni-language/core-en_gb", version: "7.1.5" }, "7.1.4"],
     ["https://downloads.wordpress.org/translation/core/7.2/en_GB.zip", { name: "koodimonni-language/en_gb", version: "7.2" }, "7.1"],
     ["https://downloads.wordpress.org/release/wordpress-7.2-no-content.zip", { name: "roots/wordpress-no-content", version: "7.2", ...WORDPRESS }, "7.1.3"],
@@ -460,9 +465,12 @@ test("composer: the version of an address is the one that is downloaded, and not
     ...["-4.0-5.3.zip", "-mu-5.3.zip", "-4.0.zip?sha=5.3", "-4.0.zip/5.3", "-5.3-4.0.zip", "-4.0-5.3-no-content.zip"].flatMap((x) => ["roots/wordpress", "roots/wordpress-full", "roots/wordpress-no-content"].map((name): [string, string] => [name, `https://downloads.wordpress.org/release/wordpress${x}`])),
     ["koodimonni-language/core-en_gb", "https://downloads.wordpress.org/translation/core/4.0-5.3/en_GB.zip"],
     ["koodimonni-language/core-en_gb", "https://downloads.wordpress.org/translation/core/4.0/en_GB.zip?sha=5.3"],
-    ...["t=4.0&t=5.3", "t=5.3&t=4.0", "t=4.0-5.3", "t=4.0&sha=5.3"].map((x): [string, string] => ["wpengine/advanced-custom-fields-pro", `https://connect.advancedcustomfields.com/v2/plugins/composer_download?p=pro&${x}`]),
+    ...["t=4.0&t=5.3", "t=5.3&t=4.0", "t=4.0-5.3", "t=4.0&sha=5.3", "t=5.3&v=4.0", "t=5.3&%20t=4.0", "t=5.3&t[]=4.0", "t=5.3&p=pro", "t=5.3&k=1&k=2", "t=5.3&s=4.0", "t=5.3&a=4.0", "t=5.3&s=composer&s=composer"].map((x): [string, string] => ["wpengine/advanced-custom-fields-pro", `https://connect.advancedcustomfields.com/v2/plugins/composer_download?p=pro&${x}`]),
     ...["-4.0.zip?sha=5.3", "-4.0.zip?v=5.3", "-4.0.zip/5.3", "-4.0-5.3.zip", "/4.0/5.3", "/4.0/acme-tool-5.3.zip", "/5.3/acme-tool-4.0.zip", "/4.0/tool.zip/5.3", ".zip/5.3", ".zip?5.3", "-5.3.zip/4.0", "-5.3-4.0.zip", "-box-5.3.zip", "/v4/5.3.zip", "-4.0.zip/acme/tool-5.3.zip", "-5.3.zip/..;/tool-4.0.zip"].map((x): [string, string] => ["acme/tool", general + x]),
     ["acme/tool", "https://repo.example.invalid/evil-acme/tool-5.3.zip"],
+    // An archive in front of the name.
+    ...["files/tool-4.0.zip/acme/tool/5.3.zip", "tool-4.0.zip/acme/tool/5.3", "acme/tool4.0.zip/acme/tool-5.3.zip", "acmetool-4.0.zip/acme/tool/5.3.zip", "acme/v2/tool-4.0.zip/acme/tool-5.3.zip", "tool-4.0.tar.gz;x/acme/tool-5.3.zip", "tool-4.0.tgz/@acme/tool/-/tool-5.3.tgz"].map((x): [string, string] => ["acme/tool", `https://repo.example.invalid/${x}`]),
+    ...["tool-4.0.zip/api/v4/projects/1/packages/composer/archives", "api/v4/projects/1/packages/composer/archives/tool-4.0.zip/archives", "api/v4/projects/tool-4.0.zip/packages/composer/archives"].map((x): [string, string] => ["acme/tool", `https://gitlab.example.invalid/${x}/acme/tool.zip?sha=${HASH}`]),
     ...["@acme/tool/-/tool-4.0.tgz?sha=5.3", "@acme/tool/-/tool-4.0.tgz/5.3", "@acme/tool/-/tool-4.0-5.3.tgz", "@evil/tool/-/tool-5.3.tgz", "tool/-/tool-5.3.tgz", "@acme/tool/-/tool-4.0.tgz/@acme/tool/-/tool-5.3.tgz"].map((x): [string, string] => ["acme/tool", `https://registry.npmjs.org/${x}`]),
     ["acme/tool", "https://repo.example.invalid/acme/other/tool-5.3.zip"],
     // The commit in place of the version.
@@ -473,6 +481,9 @@ test("composer: the version of an address is the one that is downloaded, and not
     ["acme/tool", `https://gitlab.com/api/v4/projects/1/packages/generic/acme/tool-5.3.zip`],
   ];
   for (const [name, url] of old) assert.ok(!composer(url, { name, version: "5.3", source: undefined, sourceReference: undefined }), `${name} ${url}`);
+  // A source that has the archive in its path as well.
+  const git = "git.example.invalid/tool-4.0.zip";
+  for (const path of ["api/v4/projects/acme%2Ftool/repository/archive.zip?sha=", "acme/api/v4/projects/tool/repository/archive.zip?sha=", "api/v3/repos/acme/tool/zipball/", "api/v1/repos/acme/tool/archive/", "acme/tool/archive/"]) assert.ok(!composer(`https://${git}/${path}${HASH}`, { source: `${git}/acme/tool.git` }), path);
 });
 
 test("composer: the addresses that registries write name their release", () => {

@@ -49,6 +49,9 @@ function readAddress(url: string): Address | null {
 /** Longer than any file name or version of a real release, for the same reason. */
 export const MAX_FILE_NAME = 512;
 
+/** Whether something in front of a release is an archive itself. A server can give that one out, and take what follows it for a parameter. */
+const inArchive = (front: string[]): boolean => front.some((s) => /\.(?:zip|tgz|tbz|tar(?:\.(?:gz|bz2|xz|zst))?|whl|egg)(?:;|$)/i.test(s));
+
 // ---------- npm ----------
 
 /** Hosts whose download URLs always name the package and version. */
@@ -89,6 +92,7 @@ export function npmDownload(url: string, want: Release): boolean {
     if (name.some((part, k) => segments[i + k] !== part)) continue;
     // Under a scope it is another package.
     if (name.length === 1 && segments[i - 1]?.startsWith("@")) continue;
+    if (inArchive(segments.slice(0, i))) return false;
     const rest = segments.slice(i + name.length);
     if (rest.length === 1 && rest[0]!.endsWith(".tgz") && isVersion(rest[0]!.slice(0, -4))) return true;
     if (rest.length === 2 && segments[i - 1] === "download" && isVersion(rest[0]) && /^[0-9a-f]{32,}$/i.test(rest[1]!)) return true;
@@ -122,7 +126,8 @@ export function isPythonArchive(url: string): boolean {
  * and version from there.
  */
 export function pypiDownload(url: string, want: Release): boolean {
-  return pypiFile(readAddress(url)?.segments.at(-1), want);
+  const { segments = [] } = readAddress(url) ?? {};
+  return !inArchive(segments.slice(0, -1)) && pypiFile(segments.at(-1), want);
 }
 
 /** The same for a file name or a path on disk, which is what an index in a folder gives. */
@@ -167,7 +172,7 @@ function repositoryArchive(at: Address): { repo: string; ref: string } | null {
   // GitLab, which can be mounted below a path.
   const end = s.length - 2;
   const api = s.findIndex((x, i) => x === "api" && s[i + 1] === "v4" && s[i + 2] === "projects");
-  if (api >= 0 && s[end] === "repository" && /^archive(?:\.|$)/.test(s[end + 1]!)) return { repo: [host, ...s.slice(0, api), ...s.slice(api + 3, end)].join("/"), ref: only(at.query, "sha") };
+  if (api >= 0 && !inArchive(s.slice(0, end - 1)) && s[end] === "repository" && /^archive(?:\.|$)/.test(s[end + 1]!)) return { repo: [host, ...s.slice(0, api), ...s.slice(api + 3, end)].join("/"), ref: only(at.query, "sha") };
   if (s[2] === "archive" || s[2] === "get" || (host === "github.com" && ball(s[2]))) return { repo: `${host}/${s[0]}/${s[1]}`, ref: archive(s.slice(3)) };
   return null;
 }
@@ -207,14 +212,17 @@ function only(query: URLSearchParams, key: string): string {
   return all.length === 1 ? all[0]! : "";
 }
 
+/** The product, the version and the license key, and what the registry of the vendor and an older installer write beside them. */
+const isAcfQuery = (query: URLSearchParams): boolean => [...query].every(([key, value]) => query.getAll(key).length === 1 && (/^[ptk]$/.test(key) || ["s=composer", "a=download"].includes(`${key}=${value}`)));
+
 const ARCHIVE = String.raw`\.(?:zip|tgz|tar(?:\.(?:gz|bz2|xz))?)`;
 
 /**
  * Whether the path names the package and, behind it, this release and no
  * other. Every segment behind the name has to be the version, the commit, a
  * file named after the package and one of them, or a word without a digit, in
- * which no other version can hide. Only the last one can be an archive, because
- * a server can take what follows an archive for a parameter.
+ * which no other version can hide. Only the last one of the whole path can be an
+ * archive, because a server can take what follows an archive for a parameter.
  *   dists/acme/tool/2.4.0.0/r<commit>.zip         Private Packagist, Repman
  *   dist/acme/tool/acme-tool-2.4.0-1a2b3c.zip     Satis, also acme-tool-<commit>-zip-1a2b3c.zip
  *   archives/acme/tool/acme-tool-2.4.0.0.zip      Magento
@@ -224,7 +232,7 @@ function namesRelease(path: string, [vendor, base]: [string, string], version: s
   // Archive names have a dash for each other sign.
   const word = (s: string): string => escape(s).replace(/\\\.|[-_]/g, "[-_.]");
   const at = new RegExp(`(?:^|/)${word(vendor)}[-_./]${word(base)}(?![a-z0-9])`).exec(path);
-  if (at === null) return false;
+  if (at === null || inArchive(path.slice(0, at.index).split("/"))) return false;
   const behind = path.slice(at.index + at[0].length).split("/");
   const commit = reference !== undefined && COMMIT.test(reference) ? `|r?${reference.toLowerCase()}` : "";
   const name = `(?:${word(vendor)}[-_.])?${word(base)}`;
@@ -274,10 +282,10 @@ export function composerDownload(e: ComposerEntry): boolean {
   const path = segments.join("/");
   const isVersion = (s: string): boolean => new RegExp(`^${version}$`).test(s.toLowerCase());
   // The package registry of GitLab. What people put at gitlab.com can have any other path.
-  if (/(?:^|\/)api\/v4\/projects\/[^/]+\/packages\/composer\/archives\//.test(path)) return path.endsWith(`/archives/${vendor}/${base}.zip`) && COMMIT.test(reference ?? "") && only(at.query, "sha") === reference;
+  if (/(?:^|\/)api\/v4\/projects\/[^/]+\/packages\/composer\/archives\//.test(path)) return !inArchive(segments.slice(0, -2)) && path.endsWith(`/archives/${vendor}/${base}.zip`) && COMMIT.test(reference ?? "") && only(at.query, "sha") === reference;
   if (GIT_HOSTS.test(at.host)) return false;
   // Vendors whose addresses say less, because everything on the host is theirs.
-  if (at.host === "connect.advancedcustomfields.com") return base === "advanced-custom-fields-pro" && only(at.query, "p") === "pro" && isVersion(only(at.query, "t"));
+  if (at.host === "connect.advancedcustomfields.com") return base === "advanced-custom-fields-pro" && isAcfQuery(at.query) && only(at.query, "p") === "pro" && isVersion(only(at.query, "t"));
   if (/^downloads\.(?:wordpress|w)\.org$/.test(at.host)) {
     // translation/core/6.1/en_GB.zip, translation/plugin/NAME/1.0/en_GB.zip
     const [, of, stated, language] = /^translation\/(?:\w+\/)?([\w.-]+)\/([\w.-]+)\/(\w+)\.zip$/.exec(path) ?? [];
