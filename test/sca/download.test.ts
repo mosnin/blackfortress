@@ -448,6 +448,61 @@ test("composer: an archive of wordpress.org belongs to WordPress, or to the plug
   ] as const) assert.ok(!composer(url, { name, version, ...WORDPRESS }), `${name} ${version} ${url}`);
 });
 
+test("composer: the version of an address is the one that is downloaded, and not one written beside it", () => {
+  // The archive that is served, the package, and the version it is passed off as.
+  const plugins = "https://downloads.wordpress.org/plugin/akismet";
+  const drupal = "https://ftp.drupal.org/files/projects/tool";
+  const general = "https://repo.example.invalid/acme/tool";
+  const old: [string, string][] = [
+    ...["wpackagist-plugin/akismet", "wp-plugin/akismet"].flatMap((name) => ["4.0.zip?sha=5.3", "4.0.zip/5.3", "4.0-5.3.zip", "4.0.zip?5.3", "4.0.5.3.zip", "zip/5.3", "zip?sha=5.3", "5.3-4.0.zip", "5.3.zip/4.0"].map((x): [string, string] => [name, `${plugins}.${x}`])),
+    ...["?sha=5.3", "/5.3", "-5.3.zip"].map((x): [string, string] => ["wp-theme/akismet", `${plugins.replace("plugin", "theme")}.4.0.zip${x}`]),
+    ...["-4.0.zip?sha=5.3", "-8.x-4.0.zip/8.x-5.3", "-8.x-4.0-5.3.zip", "-4.0-5.3.tar.gz", "-extra-5.3.zip", "-5.3-4.0.zip"].map((x): [string, string] => ["drupal/tool", drupal + x]),
+    ...["-4.0-5.3.zip", "-mu-5.3.zip", "-4.0.zip?sha=5.3", "-4.0.zip/5.3", "-5.3-4.0.zip", "-4.0-5.3-no-content.zip"].flatMap((x) => ["roots/wordpress", "roots/wordpress-full", "roots/wordpress-no-content"].map((name): [string, string] => [name, `https://downloads.wordpress.org/release/wordpress${x}`])),
+    ["koodimonni-language/core-en_gb", "https://downloads.wordpress.org/translation/core/4.0-5.3/en_GB.zip"],
+    ["koodimonni-language/core-en_gb", "https://downloads.wordpress.org/translation/core/4.0/en_GB.zip?sha=5.3"],
+    ...["t=4.0&t=5.3", "t=5.3&t=4.0", "t=4.0-5.3", "t=4.0&sha=5.3"].map((x): [string, string] => ["wpengine/advanced-custom-fields-pro", `https://connect.advancedcustomfields.com/v2/plugins/composer_download?p=pro&${x}`]),
+    ...["-4.0.zip?sha=5.3", "-4.0.zip?v=5.3", "-4.0.zip/5.3", "-4.0-5.3.zip", "/4.0/5.3", "/4.0/acme-tool-5.3.zip", "/5.3/acme-tool-4.0.zip", "/4.0/tool.zip/5.3", ".zip/5.3", ".zip?5.3", "-5.3.zip/4.0", "-5.3-4.0.zip", "-box-5.3.zip", "/v4/5.3.zip", "-4.0.zip/acme/tool-5.3.zip", "-5.3.zip/..;/tool-4.0.zip"].map((x): [string, string] => ["acme/tool", general + x]),
+    ["acme/tool", "https://repo.example.invalid/evil-acme/tool-5.3.zip"],
+    ...["@acme/tool/-/tool-4.0.tgz?sha=5.3", "@acme/tool/-/tool-4.0.tgz/5.3", "@acme/tool/-/tool-4.0-5.3.tgz", "@evil/tool/-/tool-5.3.tgz", "tool/-/tool-5.3.tgz", "@acme/tool/-/tool-4.0.tgz/@acme/tool/-/tool-5.3.tgz"].map((x): [string, string] => ["acme/tool", `https://registry.npmjs.org/${x}`]),
+    ["acme/tool", "https://repo.example.invalid/acme/other/tool-5.3.zip"],
+    // The commit in place of the version.
+    ...[`-4.0.zip?sha=${HASH}`, `-4.0.zip/${HASH}`, `-4.0-${HASH}.zip`, `/4.0/r${HASH}.zip`].map((x): [string, string] => ["acme/tool", general + x]),
+    ["acme/tool", `https://gitlab.example.invalid/api/v4/projects/1/packages/composer/archives/acme/tool.zip?sha=${"f".repeat(40)}&sha=${HASH}`],
+    ["acme/tool", `https://gitlab.example.invalid/api/v4/projects/1/packages/composer/archives/acme/tool.zip?sha=5.3`],
+    ["acme/tool", `https://gitlab.example.invalid/api/v4/projects/1/packages/composer/archives/acme/other.zip?sha=${HASH}`],
+    ["acme/tool", `https://gitlab.com/api/v4/projects/1/packages/generic/acme/tool-5.3.zip`],
+  ];
+  for (const [name, url] of old) assert.ok(!composer(url, { name, version: "5.3", source: undefined, sourceReference: undefined }), `${name} ${url}`);
+});
+
+test("composer: the addresses that registries write name their release", () => {
+  const forms: [string, string, string][] = [
+    ["wpackagist-plugin/akismet", "5.3", "https://downloads.wordpress.org/plugin/akismet.5.3.zip?timestamp=1793026847"],
+    ["wpackagist-plugin/really.simple_plugin", "1.0.0", "https://downloads.wordpress.org/plugin/really.simple_plugin.1.0.zip"],
+    ["drupal/tool", "1.9.0", "https://ftp.drupal.org/files/projects/tool-8.x-1.9.zip"],
+    ["drupal/tool", "2.0.0-beta3", "https://ftp.drupal.org/files/projects/tool-2.0.0-beta3.tar.gz"],
+    ["roots/wordpress", "6.5", "https://downloads.wordpress.org/release/wordpress-6.5-no-content.zip"],
+    ["roots/wordpress-full", "6.5", "https://downloads.wordpress.org/release/wordpress-6.5.tar.gz"],
+    ["acme/tool", "2.4.0", `https://repo.packagist.com/acme/dists/acme/tool/2.4.0.0/r${HASH}.zip`],
+    ["acme/tool", "2.4.0", `https://repo.example.invalid/dists/acme/tool/2.4.0.0/${HASH}.zip`],
+    ["acme/tool", "v2.4.0", "https://registry.npmjs.org/@acme/tool/-/tool-2.4.0.tgz"],
+    ["tool/tool", "v2.4.0", "https://registry.npmjs.org/tool/-/tool-2.4.0.tgz"],
+    ["acme/tool", "2.x-dev", `https://repo.example.invalid/dists/acme/tool/2.9999999.9999999.9999999-dev/${HASH}.zip`],
+    ["acme/tool", "dev-master", `https://repo.example.invalid/dists/acme/tool/9999999-dev/r${HASH}.zip`],
+    ["acme/tool", "dev-main", `https://satis.example.invalid/dist/acme/tool/acme-tool-${HASH}-zip-a1b2c3.zip`],
+    ["acme/tool", "2.4.0", "https://satis.example.invalid/dist/acme/tool/acme-tool-2.4.0-a1b2c3.zip"],
+    ["acme/tool.js", "2.4.0", "https://satis.example.invalid/dist/acme/tool.js/acme-tool-js-2.4.0-503000.tar"],
+    ["acme/tool", "2.4.6-p3", "https://repo.example.invalid/archives/acme/tool/acme-tool-2.4.6.0-patch3.zip"],
+    ["acme/tool", "v2.4.0-RC1", "https://repo.example.invalid/archives/acme/tool/acme-tool-2.4.0.0-RC1.zip"],
+    ["acme/tool", "2.4.0", "https://gitea.example.invalid/api/packages/acme/composer/files/acme%2Ftool/2.4.0/acme-tool.2.4.0.zip"],
+    ["acme/tool", "2.4.0", "https://nexus.example.invalid/repository/composer/acme/tool/2.4.0/tool-2.4.0.zip"],
+    ["acme/tool", "2.4.0", "https://repo.example.invalid/acme/tool/v2.4.0"],
+    ["acme/tool", "2.4.0", `https://mirror.example.invalid/github/acme/tool/zipball/${HASH}`],
+    ["acme/tool7", "2.4.0", "https://repo.example.invalid/acme/tool7/2.4.0/tool7.zip"],
+  ];
+  for (const [name, version, url] of forms) assert.ok(composer(url, { name, version }), `${name} ${version} ${url}`);
+});
+
 test("composer: WordPress from Packagist and plugins from WP Packages are nothing to report", () => {
   const entry = (name: string, version: string, dist: string, source: object): string => composerLock({ name, version, dist: { type: "zip", url: dist, reference: version }, source });
   for (const [text, wrong, named] of <[string, number, number][]>[

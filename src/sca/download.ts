@@ -167,7 +167,7 @@ function repositoryArchive(at: Address): { repo: string; ref: string } | null {
   // GitLab, which can be mounted below a path.
   const end = s.length - 2;
   const api = s.findIndex((x, i) => x === "api" && s[i + 1] === "v4" && s[i + 2] === "projects");
-  if (api >= 0 && s[end] === "repository" && /^archive(?:\.|$)/.test(s[end + 1]!)) return { repo: [host, ...s.slice(0, api), ...s.slice(api + 3, end)].join("/"), ref: at.query.get("sha") ?? "" };
+  if (api >= 0 && s[end] === "repository" && /^archive(?:\.|$)/.test(s[end + 1]!)) return { repo: [host, ...s.slice(0, api), ...s.slice(api + 3, end)].join("/"), ref: only(at.query, "sha") };
   if (s[2] === "archive" || s[2] === "get" || (host === "github.com" && ball(s[2]))) return { repo: `${host}/${s[0]}/${s[1]}`, ref: archive(s.slice(3)) };
   return null;
 }
@@ -178,31 +178,75 @@ function releaseAsset({ host, segments: s }: Address): { repo: string; ref: stri
 }
 
 /** Hosts where anyone can put any path, so that only the forms above say whose archive it is. */
-const GIT_HOSTS = /^(?:[\w-]+\.)*(?:github\.com|githubusercontent\.com|bitbucket\.org|codeberg\.org)$/;
-
-/** True when the words of `word` stand in `text` with nothing of the same kind next to them, at or after `from`. */
-function indexOfWord(text: string, word: string, from: number): number {
-  for (let i = text.indexOf(word, from); i >= 0; i = text.indexOf(word, i + 1)) {
-    if (!/[a-z0-9]/.test(text[i - 1] ?? "") && !/[a-z0-9]/.test(text[i + word.length] ?? "")) return i + word.length;
-  }
-  return -1;
-}
+const GIT_HOSTS = /^(?:[\w-]+\.)*(?:github\.com|githubusercontent\.com|gitlab\.com|bitbucket\.org|codeberg\.org)$/;
 
 const escape = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
-/** Finds a composer version in an address: "2.4.0" is also written 2.4 or 2.4.0.0, and "1.9.0" is "8.x-1.9" at Drupal. */
-function versionPattern(version: string): RegExp {
-  const [, numbers, rest] = /^v?(\d+(?:\.\d+)*)[-._]?(.*)$/i.exec(version.split("+")[0]!) ?? [, version, ""];
-  const core = numbers!.replace(/(?:\.0)+$/, "");
-  const end = rest ? `[-._]?${escape(rest.toLowerCase())}(?![a-z0-9]|\\.\\d)` : "(?!\\.?[\\dx]|[-._]?(?:alpha|beta|rc|dev|[ab]\\d))";
-  return new RegExp(`(?<!\\d)(?<!\\d\\.)${escape(core)}(?:\\.0)*${end}`);
+/** What composer reads as the same word behind the numbers of a version. */
+const STAGES = ["a(?:lpha)?", "b(?:eta)?", "p(?:l|atch)?", "rc"];
+
+/**
+ * A regular expression for a whole composer version, as addresses write it:
+ * "2.4.0" is also 2.4 or 2.4.0.0, and "2.4.0-p1" is 2.4.0.0-patch1.
+ */
+function versionForms(version: string): string {
+  const v = version.split("+")[0]!.toLowerCase();
+  // Composer counts a branch as the highest version there can be: "2.x-dev" is 2.9999999.9999999.9999999-dev.
+  const branch = /^(?:v?(\d+(?:\.\d+)*\.)x-dev|dev-(?:master|trunk|default))$/.exec(v);
+  if (branch) return `(?:${escape(v)}|${escape(branch[1] ?? "")}9999999(?:\\.9999999)*-dev)`;
+  const [, numbers = v, rest = ""] = /^v?(\d+(?:\.\d+)*)[-._]?(.*)$/.exec(v) ?? [];
+  const [, word = "", number = ""] = /^([a-z]+)[-.]?(\d*)$/.exec(rest) ?? [];
+  const stage = STAGES.find((s) => new RegExp(`^${s}$`).test(word));
+  const end = rest === "" ? "" : `[-._]?${stage === undefined ? escape(rest) : `${stage}[-.]?${number}`}`;
+  return `v?${escape(numbers.replace(/(?:\.0)+$/, ""))}(?:\\.0)*${end}`;
+}
+
+/** The value of a query key. Servers disagree about which one counts when it is there twice. */
+function only(query: URLSearchParams, key: string): string {
+  const all = query.getAll(key);
+  return all.length === 1 ? all[0]! : "";
+}
+
+const ARCHIVE = String.raw`\.(?:zip|tgz|tar(?:\.(?:gz|bz2|xz))?)`;
+
+/**
+ * Whether the path names the package and, behind it, this release and no
+ * other. Every segment behind the name has to be the version, the commit, a
+ * file named after the package and one of them, or a word without a digit, in
+ * which no other version can hide. Only the last one can be an archive, because
+ * a server can take what follows an archive for a parameter.
+ *   dists/acme/tool/2.4.0.0/r<commit>.zip         Private Packagist, Repman
+ *   dist/acme/tool/acme-tool-2.4.0-1a2b3c.zip     Satis, also acme-tool-<commit>-zip-1a2b3c.zip
+ *   archives/acme/tool/acme-tool-2.4.0.0.zip      Magento
+ *   files/acme/tool/2.4.0/acme-tool.2.4.0.zip     Gitea, Artifactory, Nexus, Cloudsmith
+ */
+function namesRelease(path: string, [vendor, base]: [string, string], version: string, reference: string | undefined): boolean {
+  // Archive names have a dash for each other sign.
+  const word = (s: string): string => escape(s).replace(/\\\.|[-_]/g, "[-_.]");
+  const at = new RegExp(`(?:^|/)${word(vendor)}[-_./]${word(base)}(?![a-z0-9])`).exec(path);
+  if (at === null) return false;
+  const behind = path.slice(at.index + at[0].length).split("/");
+  const commit = reference !== undefined && COMMIT.test(reference) ? `|r?${reference.toLowerCase()}` : "";
+  const name = `(?:${word(vendor)}[-_.])?${word(base)}`;
+  const release = `(?:${version}${commit})(?:-zip|-tar)?(?:-[0-9a-f]{6})?`;
+  const names = (part: string, last: boolean, first: boolean): RegExp => new RegExp(`^${first ? "[-_.~]" : `(?:${name}[-_.])?`}${part}${last ? `(?:${ARCHIVE})?` : ""}$`);
+  let found = false;
+  return (
+    behind.every((s, i) => {
+      const last = i === behind.length - 1;
+      if (names(release, last, i === 0).test(s)) return (found = true);
+      return i === 0 ? s === "" : new RegExp(`^(?:[a-z_-]+|${name})${last ? `(?:${ARCHIVE})?` : ""}$`).test(s);
+    }) && found
+  );
 }
 
 /**
  * Packagist lists packages whose archive a git host builds. Such an address
  * names a repository and a commit, not the package: it belongs when both are
  * the ones the entry gives as its source, or when the repository has the name
- * of the package. Other registries name the package, and the version or the commit.
+ * of the package. Other registries name the package, and the version or the
+ * commit; see namesRelease. No query counts, because a server can ignore it,
+ * except where a form below is known to need it.
  */
 export function composerDownload(e: ComposerEntry): boolean {
   const [vendor, base] = e.name.toLowerCase().split("/");
@@ -210,7 +254,9 @@ export function composerDownload(e: ComposerEntry): boolean {
   // composer fills these in itself when it downloads.
   const url = e.url.replace(/%(package|prettyVersion|version|reference|type)%/g, (_, k: string) => (k === "package" ? e.name : k === "reference" ? (e.reference ?? "") : k === "type" ? "zip" : e.version));
   // asset-packagist.org: "scope--name" is @scope/name at npm.
-  if (vendor === "npm-asset" && npmDownload(url, { name: base.includes("--") ? `@${base.replace("--", "/")}` : base, version: e.version })) return true;
+  // People list packages of npm by hand as well: @acme/tool as acme/tool, and tool as tool/tool.
+  const atNpm = vendor === "npm-asset" ? (base.includes("--") ? `@${base.replace("--", "/")}` : base) : vendor === base ? base : `@${vendor}/${base}`;
+  if ((vendor === "npm-asset" || PUBLIC_REGISTRY.test(url)) && npmDownload(url, { name: atNpm, version: e.version.replace(/^v/i, "") })) return true;
   const at = readAddress(url);
   if (at === null) return false;
   const reference = e.reference || e.sourceReference;
@@ -223,29 +269,30 @@ export function composerDownload(e: ComposerEntry): boolean {
     const oneCommit = asset === null && COMMIT.test(archive.ref) && archive.ref === reference && (e.sourceReference === undefined || e.sourceReference === reference);
     return known.toLowerCase() === archive.repo.toLowerCase() && (oneCommit || bare(archive.ref) === bare(e.version));
   }
-  // GitLab has a package registry under /api, and what people put there everywhere else.
-  if (GIT_HOSTS.test(at.host) || (at.host === "gitlab.com" && at.segments[0] !== "api")) return false;
-  const path = `/${[...at.segments, at.query.get("sha") ?? ""].join("/")}`.toLowerCase();
-  const ofVersion = versionPattern(e.version);
+  const version = versionForms(e.version);
+  const segments = at.segments.map((x) => x.toLowerCase());
+  const path = segments.join("/");
+  const isVersion = (s: string): boolean => new RegExp(`^${version}$`).test(s.toLowerCase());
+  // The package registry of GitLab. What people put at gitlab.com can have any other path.
+  if (/(?:^|\/)api\/v4\/projects\/[^/]+\/packages\/composer\/archives\//.test(path)) return path.endsWith(`/archives/${vendor}/${base}.zip`) && COMMIT.test(reference ?? "") && only(at.query, "sha") === reference;
+  if (GIT_HOSTS.test(at.host)) return false;
   // Vendors whose addresses say less, because everything on the host is theirs.
-  if (at.host === "connect.advancedcustomfields.com") return base === "advanced-custom-fields-pro" && at.query.get("p") === "pro" && ofVersion.test(at.query.get("t") ?? "");
-  // translation/core/6.1/en_GB.zip, translation/plugin/NAME/1.0/en_GB.zip
-  const translation = at.host === "downloads.wordpress.org" ? /^\/translation\/(?:\w+\/)?([\w.-]+)\/([\w.-]+)\/(\w+)\.zip\/$/.exec(path) : null;
-  if (translation !== null) return (base === `${translation[1]}-${translation[3]}` || (translation[1] === "core" && base === translation[3])) && ofVersion.test(translation[2]!);
-  const core = WORDPRESS_CORE.exec(e.name.toLowerCase());
-  if (core !== null && /^downloads\.(?:wordpress|w)\.org$/.test(at.host)) {
-    const release = /^\/release\/wordpress-(.*?)(?:-(no-content|new-bundled))?\.zip\/$/.exec(path);
-    return release !== null && ofVersion.test(release[1]!) && (core[1] === undefined || core[1] === (release[2] ?? "full"));
+  if (at.host === "connect.advancedcustomfields.com") return base === "advanced-custom-fields-pro" && only(at.query, "p") === "pro" && isVersion(only(at.query, "t"));
+  if (/^downloads\.(?:wordpress|w)\.org$/.test(at.host)) {
+    // translation/core/6.1/en_GB.zip, translation/plugin/NAME/1.0/en_GB.zip
+    const [, of, stated, language] = /^translation\/(?:\w+\/)?([\w.-]+)\/([\w.-]+)\/(\w+)\.zip$/.exec(path) ?? [];
+    if (language !== undefined) return (base === `${of}-${language}` || (of === "core" && base === language)) && isVersion(stated!);
+    const core = WORDPRESS_CORE.exec(e.name.toLowerCase());
+    if (core !== null) {
+      const kinds = core[1] === undefined ? "(?:-(?:no-content|new-bundled))?" : core[1] === "full" ? "" : `-${core[1]}`;
+      return new RegExp(`^release/wordpress-${version}${kinds}\\.(?:zip|tar\\.gz)$`).test(path);
+    }
+    const kind = wordPressKind(vendor);
+    return kind !== undefined && new RegExp(`^${kind}/${escape(base)}\\.${version}\\.zip$`).test(path);
   }
-  // The file has the name of the project in front, and of nothing else.
-  const kind = wordPressKind(vendor);
-  const file = at.host === "ftp.drupal.org" && vendor === "drupal" ? `/files/projects/${base}-` : at.host === "downloads.wordpress.org" && kind !== undefined ? `/${kind}/${base}.` : undefined;
-  if (file !== undefined) return path.startsWith(file) && ofVersion.test(path.slice(file.length - 1));
-  const from = indexOfWord(path, vendor, 0);
-  const named = from < 0 ? -1 : indexOfWord(path, base, from);
-  if (named < 0) return false;
-  const after = path.slice(named);
-  return ofVersion.test(after) || (reference !== undefined && COMMIT.test(reference) && indexOfWord(after, reference.toLowerCase(), 0) >= 0);
+  // "1.9.0" is also "8.x-1.9" at Drupal.
+  if (at.host === "ftp.drupal.org") return vendor === "drupal" && new RegExp(`^files/projects/${escape(base)}-(?:\\d+\\.x-)?${version}\\.(?:zip|tar\\.gz)$`).test(path);
+  return namesRelease(path, [vendor, base], version, reference);
 }
 
 /** Packages that are WordPress itself, and which of its archives they are when the name says it. */
