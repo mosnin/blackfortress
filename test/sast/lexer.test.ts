@@ -159,14 +159,14 @@ test("ruby: a division, a tag, a character and a symbol start no regular express
 });
 
 test("php: what stands around the code has no strings and no comments", () => {
-  assert.equal(seen("<p>Don't # /*\n<?php a('b'); // c ?>it's<?= d ?>'\n<?xml '?>", "php"), "_____________\n<?php a('_');      ?>____<?= d ?>_\n_________");
+  assert.equal(seen("<p>Don't # /*\n<?php a('b'); // c ?>it's<?= d ?>'\n<?xml '?>", "php"), "<p>Don't # /*\n<?php a('_');      ?>it's<?= d ?>'\n<?xml '?>");
   assert.equal(seen("<?xml_a($b); ?>", "php"), "<?xml_a($b); ?>");
   assert.equal(seen("<?php a('?>\n'); b", "php"), "<?php a('__\n'); b");
 });
 
 test("php: a heredoc ends with its word, and no code does in it", () => {
-  for (const start of ["<<<A", "<<< 'A'", "<<<\"A\""]) assert.deepEqual(lexLines(`<?php $a = ${start}\n<?php it's ?>\n AB\n  A; b();\n?>c`, "php").slice(3).map((l) => [l.code, l.inString.indexOf(1)]), [["  A; b();", -1], ["?>c", 2]], start);
-  assert.equal(seen("<?php $a = '<<<A\n'; ?>b\n<?php\n<<<<<<< A\n?>b", "php"), "<?php $a = '____\n'; ?>_\n<?php\n<<<<<<< A\n?>_");
+  for (const start of ["<<<A", "<<< 'A'", "<<<\"A\""]) assert.deepEqual(lexLines(`<?php $a = ${start}\n<?php it's ?>\n AB\n  A; b();\n?>c`, "php").slice(3).map((l) => [l.code, l.inString.indexOf(1)]), [["  A; b();", -1], ["?>c", -1]], start);
+  assert.equal(seen("<?php $a = '<<<A\n'; ?>b\n<?php\n<<<<<<< A\n?>b", "php"), "<?php $a = '____\n'; ?>b\n<?php\n<<<<<<< A\n?>b");
 });
 
 test("lexing takes time in line with the length of the line, whatever is left open", () => {

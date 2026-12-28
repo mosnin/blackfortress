@@ -156,9 +156,8 @@ function lexLine(raw: string, s: State): LexedLine {
       continue;
     }
     if (mode.kind === "html") {
-      const start = i;
+      // Left as it is: Laravel's templates (.blade.php) have code here, without a tag in front.
       i = indexOf(PHP_OPEN, raw, i);
-      inString.fill(1, start, i);
       if (i === raw.length) break;
       i = PHP_OPEN.lastIndex;
       s.mode = { kind: "code" };
@@ -390,7 +389,8 @@ function regexEnd(raw: string, i: number, { lang, value }: State): number {
       k++;
     } else if (c === close && depth-- === 0) {
       if (lang === "ruby" && !bracketsMatch(raw, start + 1, k)) return -1;
-      const flags = /^[a-z]*(?![\w$])/.exec(raw.slice(k + 1, k + 20));
+      // In Ruby the rest of a path ("a /b if `c > /tmp/x`") is no flag.
+      const flags = (lang === "ruby" ? /^[eimnosux]*(?![\w$])/ : /^[a-z]*(?![\w$])/).exec(raw.slice(k + 1, k + 20));
       return flags ? k + 1 + flags[0].length : -1;
     } else if (c === open) depth++;
   }

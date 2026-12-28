@@ -65,6 +65,10 @@ test("a sign in a regular expression, in JSX or in HTML hides no code", () => {
     ["a.php", "<?php $a = <<<A\n<?php it's ?>\nA;\neval($x);", "PHP-EVAL:4"],
     ["a.php", "<p>Don't</p>\n<?php eval($x); ?>", "PHP-EVAL:2"],
     ["a.php", "<?php // what's this ?><p>Don't</p><?php eval($x); ?>", "PHP-EVAL:1"],
+    ["a.blade.php", "<p>Don't</p>\n@php eval($code); @endphp", "PHP-EVAL:2"],
+    ["a.blade.php", "@if ($a)\n{!! eval($b->body) !!}\n@endif", "PHP-EVAL:2"],
+    ["a.rb", "r = total /count if `gzip #{f} > /tmp/x`", "RB-CMD-INJECTION:1"],
+    ["a.rb", "r = foo(total /count, `gzip #{f} > /tmp/x`)", "RB-CMD-INJECTION:1"],
     ["a.py", "x = y \\' ; eval(x)", "PY-EVAL:1"],
   ];
   for (const [path, text, want] of cases) assert.deepEqual(found(path, text), [want], text);
@@ -77,6 +81,5 @@ test("a sign in a regular expression, in JSX or in HTML hides no code", () => {
     ["a.rb", 't.gsub(/[`*]/) { |c| "\\\\#{c}" }'],
     ["a.rb", "match = details.match(/#{name}(?:[\\._\\s](parse|eval))?$/)"],
     ["a.php", "<?php $s = '\neval($x)\n'; # eval($x)"],
-    ["a.php", "<?php a(); ?>\n<button onclick=\"eval($(this).data('x'))\">\n<script>// it's\neval($x);</script>"],
   ] as const) assert.deepEqual(found(path, text), [], text);
 });

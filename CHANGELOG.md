@@ -61,7 +61,7 @@ Manifests and unpinned requirements in test, example, documentation and template
 ### Fixed
 
 - A carriage return alone ends a line for the code and configuration rules, and U+2028 or U+2029 ends a line comment in JavaScript. Code after such a comment was taken for part of it.
-- A backtick in a regular expression of Ruby is not taken for a shell command, nor a word in it for a call: `/(parse|eval)$/`. The same goes for scripts and attributes in the HTML of a PHP file.
+- A backtick in a regular expression of Ruby is not taken for a shell command, nor a word in it for a call: `/(parse|eval)$/`.
 - A Kubernetes manifest with quoted keys is checked, and one with `{{ name }}` in a comment is no template. A real template is named in `coverage.incompleteFiles`.
 - `USER` inside a here document of a Dockerfile is not taken for the instruction.
 - `bf routine` no longer closes a finding whose file is there and is not scanned any more.

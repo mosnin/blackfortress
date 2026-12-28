@@ -50,7 +50,7 @@ function readAddress(url: string): Address | null {
 export const MAX_FILE_NAME = 512;
 
 /** Whether something in front of a release is an archive itself. A server can give that one out, and take what follows it for a parameter. */
-const inArchive = (front: string[]): boolean => front.some((s) => /\.(?:zip|tgz|tbz|tar(?:\.(?:gz|bz2|xz|zst))?|whl|egg)(?:;|$)/i.test(s));
+const inArchive = (front: string[]): boolean => front.some((s) => /\.(?:zip|rar|7z|phar|t[gbx]z2?|tar|gz|bz2|xz|zst|whl|egg)(?![\w-])/i.test(s));
 
 // ---------- npm ----------
 
