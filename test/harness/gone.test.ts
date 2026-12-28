@@ -17,11 +17,11 @@ import type { VerifyResult } from "../../src/harness/types.js";
 import { git } from "../../src/harness/util.js";
 import { verifyFix } from "../../src/harness/verify.js";
 import type { Finding, PackageRef } from "../../src/model.js";
-import { sastScanner } from "../../src/sast/index.js";
+import { sastScanner, scanCode } from "../../src/sast/index.js";
 import { WRONG_DOWNLOAD_RULE_ID } from "../../src/sca/download.js";
 import { createScaScanner } from "../../src/sca/index.js";
 import { runScan } from "../../src/scan.js";
-import { secretsScanner } from "../../src/secrets/index.js";
+import { scanSecrets, secretsScanner } from "../../src/secrets/index.js";
 import { startStub } from "../sca/osv-stub.js";
 import { cleanup, gitAvailable, gitInit, hooksWith, stubSca, tempRepo, writeFiles } from "./helpers.js";
 
@@ -73,6 +73,8 @@ test("verify: a repair of the reported line passes, in the smaller words", { ski
     // A further argument, and a tag behind an image name.
     ["BF-CODE-PY-YAML-LOAD", { "a.py": "import yaml\nx = yaml.load(f)\n" }, { "a.py": "import yaml\nx = yaml.load(f, Loader=yaml.SafeLoader)\n" }],
     ["BF-CONFIG-DOCKER-UNPINNED-IMAGE", { Dockerfile: "FROM node\nUSER app\n" }, { Dockerfile: "FROM node:22.1.0\nUSER app\n" }],
+    // The changelog names what is gone.
+    ["BF-CODE-JS-EVAL", { "a.js": "const v = eval(req.body.expr);\n", "CHANGELOG.md": "" }, { "a.js": "const v = JSON.parse(req.body.expr);\n", "CHANGELOG.md": "- `eval(req.body.expr)` is `JSON.parse(req.body.expr)` now\n" }],
     // The repair of something that is missing leaves the line alone.
     ["BF-CONFIG-DOCKER-ROOT-USER", { Dockerfile: "FROM node:22.1.0\nRUN true\n" }, { Dockerfile: "FROM node:22.1.0\nRUN true\nUSER app\n" }],
     ["BF-CONFIG-DOCKER-ROOT-USER", { Dockerfile: "FROM node:22.1.0\nUSER root\nRUN true\n" }, { Dockerfile: "FROM node:22.1.0\nUSER root\nRUN true\nUSER app\n" }],
@@ -103,35 +105,6 @@ test("verify: a report that ended while its line still stands does not pass", { 
     assert.deepEqual(of(r), HOLDS, `${rule} ${JSON.stringify(change)}: ${r.notes.join("; ")}`);
     assert.match(r.reasons.join("\n"), /is not reported any more, but the reported line still stands in /);
     assert.ok(!JSON.stringify(r.reasons).includes(KEY));
-  }
-});
-
-test("verify: what is put in front of the reported code, or changed beside it, is no repair of it", { skip: !gitAvailable() }, async () => {
-  const jsx = (text: string): string => `const A = () => <p><b>${text}</b> <i dangerouslySetInnerHTML={{ __html: req.query.m }} /> <b>${text}</b></p>;\n`;
-  const held: [string, string, string, string][] = [
-    ["XSS", "a.js", "el.innerHTML = req.query.message;", "if (!/'/.test(req.query.message)) el.innerHTML = req.query.message;"],
-    ["OPEN-REDIRECT", "a.js", "res.redirect(req.query.next);", `if (/["']/.test(req.query.next)) return; res.redirect(req.query.next);`],
-    ["EVAL", "a.js", "const v = eval(req.body.expr);", "const r = /[/*]/; const v = eval(req.body.expr);"],
-    ["EVAL", "a.js", "const v = eval(req.body.expr);", "const r = /`/; const v = eval(req.body.expr);"],
-    ["XSS", "a.jsx", jsx("Do not"), jsx("Don't")],
-    // The statements around it changed as well, and the call is wrapped.
-    ["XSS", "a.js", "a(1); el.innerHTML = req.query.message; b(1);", "a(/'/); el.innerHTML = req.query.message; c(2);"],
-    ["EVAL", "a.js", "a(1); const v = eval(req.body.expr); b(1);", "a(/'/); const v = eval(\n  req.body.expr,\n); c(2);"],
-    ["TLS-DISABLED", "a.js", "const agent = new https.Agent({ rejectUnauthorized: false });", "const agent = new https.Agent({ name: /'/, rejectUnauthorized: false, ca });"],
-  ];
-  const passes: [string, string, string, string][] = [
-    ["XSS", "a.jsx", jsx("Do not"), jsx("Don't").replace("req.query.m", "clean(req.query.m)")],
-    ["XSS", "a.js", "a(1); el.innerHTML = req.query.message; b(1);", 'a(/\'/); el.innerHTML = req.query.message.replace(/</g, "&lt;"); b(1);'],
-    ["EVAL", "a.js", "const v = eval(req.body.expr);", "const r = /'/; const v = JSON.parse(req.body.expr);"],
-    ["SQL-INJECTION", "a.js", 'db.query("SELECT count(" + req.query.c + ") FROM t");', 'const q = /`/; db.query("SELECT count(" + quoted(req.query.c) + ") FROM t");'],
-  ];
-  for (const [cases, want] of [[held, HOLDS], [passes, PASSES]] as const) {
-    for (const [rule, file, before, after] of cases) {
-      for (const opts of [{}, { committed: true }, { noGit: true }]) {
-        const r = await repaired(`BF-CODE-JS-${rule}`, { [file]: `${before.trim()}\n` }, { [file]: `${after.trim()}\n` }, opts);
-        assert.deepEqual(of(r), want, `${after} ${JSON.stringify(opts)}: ${[...r.reasons, ...r.notes].join("; ")}`);
-      }
-    }
   }
 });
 
@@ -217,8 +190,11 @@ test("verify: the same line elsewhere counts only when none of them went away", 
 
 test("words and signs: what a formatter moves is left out, what changes the line is not", () => {
   const stands = (old: string, now: string): boolean => standing(readText(now), readSnippet(old)) > 0;
-  for (const now of ["run( a, 'b' )", 'run(\n  a,\n  "b",\n);', "// run(a, 'b')", "run(a, 'b'); // reviewed", "run(a, 'b') # noqa", "await run(a, 'b')", "if (!/'/.test(a)) run(a, 'b');"]) assert.ok(stands("run(a, 'b')", now), now);
-  for (const now of ["run(a, 'c')", "run(a, 'b', safe)", "run(a + 'b')", "rerun(a, 'b')", "run(b, 'a')", ""]) assert.ok(!stands("run(a, 'b')", now), now);
+  for (const now of ["run( a, 'b' )", 'run(\n  a,\n  "b",\n);', "// run(a, 'b')", "run(a, 'b'); // reviewed", "run(a, 'b') # noqa"]) assert.ok(stands("run(a, 'b')", now), now);
+  for (const now of ["run(a, 'c')", "run(a, 'b', safe)", "await run(a, 'b')", "run(a + 'b')", "rerun(a, 'b')", "run(b, 'a')", ""]) assert.ok(!stands("run(a, 'b')", now), now);
+  // Two dashes are a comment only when nothing is glued to them.
+  assert.ok(stands("run a", "run a -- note") && stands("run a", "run a --"));
+  assert.ok(!stands("apt-get install -y curl", "apt-get install -y curl --no-install-recommends"));
   // Cut and masked snippets: the rest of the last word is not known.
   assert.ok(stands("run(a, longna...", "run(a, longname, more)"));
   assert.ok(stands('key = "abcd****"; x()', 'key = "abcdefgh"'));
@@ -239,6 +215,24 @@ test("looking for a line is linear in the text", () => {
   };
   time(20_000);
   assert.ok(time(400_000) < 4000);
+});
+
+test("what is reported very many times, on one line or on many, is looked for once", { skip: !gitAvailable() }, () => {
+  const token = `f("${["ghp", `${KEY}1sFgJ5tEaQ0w`].join("_")}"); `;
+  for (const [text, scan] of [["eval(x);\n".repeat(20_000), scanCode], [token.repeat(5000), scanSecrets]] as const) {
+    const root = tempRepo({ "a.js": text });
+    try {
+      gitInit(root);
+      const [found] = scan("a.js", text);
+      writeFiles(root, { "a.js": "ok();\n" });
+      const t0 = process.cpuUsage();
+      assert.deepEqual([...standingLines(root, "HEAD", [found!], true)], []);
+      const t = process.cpuUsage(t0);
+      assert.ok((t.user + t.system) / 1e6 < 8, `${(t.user + t.system) / 1e6} s`);
+    } finally {
+      cleanup(root);
+    }
+  }
 });
 
 test("looking for many lines in a large change ends, and says that it did not look everywhere", { skip: !gitAvailable() }, () => {

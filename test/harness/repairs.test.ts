@@ -41,6 +41,10 @@ const JS: Case[] = [
   ["JWT-NONE", "a.js", 'jwt.verify(token, key, { algorithms: ["HS256", "none"] });', 'jwt.verify(token, key, { algorithms: ["HS256"] });'],
   ["JWT-DECODE", "a.js", "const claims = jwt.decode(token);", 'const claims = jwt.verify(token, key, { algorithms: ["RS256"] });'],
   ["CORS-CREDENTIALS", "a.js", 'app.use(cors({\n  origin: "*",\n  credentials: true,\n}));', "app.use(cors({\n  origin: TRUSTED,\n  credentials: true,\n}));"],
+  ["CORS-CREDENTIALS", "c.js", 'app.use(cors({ origin: "*", credentials: true }));', 'app.use(cors({ origin: "*", credentials: false }));'],
+  // The reported call is still named in a comment, or used for something else.
+  ["EVAL", "b.js", "const v = eval(req.body.expr);", "const v = JSON.parse(req.body.expr); // was eval(req.body.expr)"],
+  ["WEAK-RANDOM", "b.js", "const resetToken = Math.random().toString(36);", 'const resetToken = crypto.randomBytes(16).toString("hex");\nconst jitter = Math.random().toString(36);'],
   ["CORS-CREDENTIALS", "b.js", 'app.use(cors({\n  origin: "*",\n  credentials: true,\n}));', 'app.use(cors({\n  origin: "*",\n}));'],
 ];
 const PY: Case[] = [

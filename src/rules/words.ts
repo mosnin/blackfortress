@@ -10,7 +10,7 @@ import { REDACTION_MARK } from "../secrets/redact.js";
 
 const TOKEN = /[\p{L}\p{N}_$]+|[^\s'"`;,\\]/gu;
 const WORD = /^[\p{L}\p{N}_$]/u;
-/** How far to look for the word behind a line. */
+/** How far to look for the words around a line. */
 const NEAR = 20;
 
 /** A file as tokens. For each one its line, and the nearest words beside it on that line. */
@@ -23,27 +23,36 @@ export interface Text {
   /** How many brackets are open before it, and the fewest that were since the token before. */
   depth: number[];
   gap: number[];
+  /** Whether a comment starts with it. */
+  comment: boolean[];
   raw: string[];
   all: Set<string>;
 }
 
-const isCommentSign = (t: string, next: string | undefined): boolean => t === "#" || (t === "/" && (next === "/" || next === "*")) || (t === "-" && next === "-");
+/** Two dashes start a comment only when nothing is glued to them: `--` in SQL, not `--force` in a command. */
+const COMMENT_SIGN = /#|\/[/*]|--(?!\S)/y;
+
+function startsComment(line: string, at: number): boolean {
+  COMMENT_SIGN.lastIndex = at;
+  return COMMENT_SIGN.test(line);
+}
 
 export function readText(text: string): Text {
   const raw = text.split(/\r\n|\n|\r/);
-  const out: Text = { tokens: [], line: [], left: [], right: [], depth: [], gap: [], raw, all: new Set() };
+  const out: Text = { tokens: [], line: [], left: [], right: [], depth: [], gap: [], comment: [], raw, all: new Set() };
   let depth = 0;
   let gap = 0;
   const line = (l: string, n: number): void => {
     const start = out.tokens.length;
     let word: string | undefined;
-    for (const [t] of l.matchAll(TOKEN)) {
+    for (const { 0: t, index } of l.matchAll(TOKEN)) {
       if (t !== "(" && t !== ")") {
         out.tokens.push(t);
         out.line.push(n);
         out.left.push(word);
         out.depth.push(depth);
         out.gap.push(gap);
+        out.comment.push(startsComment(l, index));
         gap = depth;
         if (WORD.test(t)) word = t;
       }
@@ -57,7 +66,7 @@ export function readText(text: string): Text {
       right.push(word);
       const t = out.tokens[i]!;
       if (WORD.test(t)) word = t;
-      else if (isCommentSign(t, out.tokens[i + 1])) word = undefined;
+      else if (out.comment[i]) word = undefined;
     }
     for (let i = right.length - 1; i >= 0; i--) out.right.push(right[i]);
   };
@@ -84,12 +93,12 @@ export interface Old {
   tokens: string[];
   /** The start of one more token, whose rest a redacted snippet does not tell. */
   start?: string;
-  /** The line goes on, and how is not known. */
+  /** The line starts before it, or goes on, and how is not known. */
+  cutBefore?: boolean;
   cut?: boolean;
-  /** The word after it in the earlier file. A formatter may have put it on the same line. */
+  /** The words around it in the earlier file. A formatter may have put them on the same line. */
+  before?: string;
   after?: string;
-  /** It is code that ends here, with the bracket it opens ("bracket") or before the next statement or argument ("part"), so words behind it can belong to something else. */
-  end?: "bracket" | "part";
   /** A bracket that it opens is closed further down, so what follows in it is not told. */
   open?: boolean;
 }
@@ -123,7 +132,7 @@ function nextInBracket(text: Text, i: number, size: number, level: number): stri
   for (let k = end; k < text.tokens.length && k < end + NEAR; k++) {
     if (text.gap[k]! <= level) return undefined;
     if (WORD.test(text.tokens[k]!)) return text.tokens[k];
-    if (isCommentSign(text.tokens[k]!, text.tokens[k + 1])) {
+    if (text.comment[k]) {
       const line = text.line[k];
       while (text.line[k + 1] === line) k++;
     }
@@ -131,18 +140,10 @@ function nextInBracket(text: Text, i: number, size: number, level: number): stri
   return undefined;
 }
 
-/** A sign behind an expression that makes it another one: `x` in `x.trim()`, not in `x }` or `x // note`. */
-function goesOn(text: Text, at: number): boolean {
-  const [t, next] = [text.tokens[at], text.tokens[at + 1]];
-  if (t === undefined || text.line[at] !== text.line[at - 1] || isCommentSign(t, next)) return false;
-  return /^[-.+*%?|&[]$/.test(t) || (t === "/" && next !== ">");
-}
-
 /**
  * How often `old` stands in `text`. A place does not count when its line got a
- * further word behind it: `load(f)` does not stand in `load(f, Loader=Safe)`,
- * nor `image: nginx` in `image: nginx:1.27`. One in front changes nothing: the
- * line can stand behind another statement.
+ * further word: `load(f)` does not stand in `load(f, Loader=Safe)`, nor
+ * `image: nginx` in `image: nginx:1.27`.
  */
 export function standing(text: Text, old: Old): number {
   const more = (now: string | undefined, was: string | undefined): boolean => now !== undefined && now !== was;
@@ -157,8 +158,7 @@ export function standing(text: Text, old: Old): number {
   };
   let steps = text.tokens.length;
   return found.filter((i) => {
-    if (old.end === "part") return !goesOn(text, i + size);
-    if (old.end === "bracket") return (steps -= size) < 0 || nextInBracket(text, i, size, level(i)) === undefined;
+    if (old.cutBefore !== true && more(text.left[i], old.before)) return false;
     if (old.start !== undefined || old.cut === true) return true;
     const right = text.right[i + size - 1];
     if (right !== undefined || old.open === true || (steps -= size) < 0) return !more(right, old.after);
@@ -168,24 +168,27 @@ export function standing(text: Text, old: Old): number {
 
 /** What a snippet tells of its line. It ends where a secret is masked or the snippet is cut. */
 export function readSnippet(snippet: string): Old {
-  const whole = snippet.startsWith("... ") ? snippet.slice(4) : snippet;
+  const cutBefore = snippet.startsWith("... ");
+  const whole = cutBefore ? snippet.slice(4) : snippet;
   const mask = whole.indexOf(REDACTION_MARK);
   const cut = mask < 0 && whole.endsWith("...");
   const text = mask >= 0 ? whole.slice(0, mask) : cut ? whole.slice(0, -3) : whole;
   const tokens = tokensOf(text);
-  if ((mask < 0 && !cut) || !WORD.test(text.slice(-1))) return { tokens, ...(cut ? { cut } : {}) };
-  return { ...(cut ? { cut } : {}), tokens: tokens.slice(0, -1), start: tokens.at(-1)! };
+  const edges = { ...(cutBefore ? { cutBefore } : {}), ...(cut ? { cut } : {}) };
+  if ((mask < 0 && !cut) || !WORD.test(text.slice(-1))) return { tokens, ...edges };
+  return { ...edges, tokens: tokens.slice(0, -1), start: tokens.at(-1)! };
 }
 
 export function tokensOf(text: string): string[] {
   return (text.match(TOKEN) ?? []).filter((t) => t !== "(" && t !== ")");
 }
 
-/** `old` with the word after it where it stands at token `at` of the earlier file. */
-export function withNext(text: Text, old: Old, at: number): Old {
+/** `old` with the words around it where it stands at token `at` of the earlier file. */
+export function withWords(text: Text, old: Old, at: number): Old {
   const end = at + old.tokens.length;
+  const before = text.tokens.slice(Math.max(0, at - NEAR), at).findLast((t) => WORD.test(t));
   const after = text.tokens.slice(end, end + NEAR).find((t) => WORD.test(t));
-  return { ...old, ...(after === undefined ? {} : { after }) };
+  return { ...old, ...(before === undefined ? {} : { before }), ...(after === undefined ? {} : { after }) };
 }
 
 /** The words of `old`: a text without one of them does not have it. */
