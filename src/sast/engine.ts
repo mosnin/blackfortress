@@ -39,7 +39,7 @@ export function skippedLines(path: string, text: string, rules: readonly CodeRul
   const lang = detectLanguage(path, text.slice(0, 200).split("\n", 1)[0]);
   const applicable = lang ? rules.filter((r) => r.languages.includes(lang) && (!r.fileRequires || r.fileRequires.test(text))) : [];
   if (!lang || applicable.length === 0) return null;
-  const risky = lexLines(text, lang).filter((l) => l.raw.length > MAX_LINE_LENGTH && applicable.some((r) => hits(r, l)));
+  const risky = lexFile(path, text, lang).filter((l) => l.raw.length > MAX_LINE_LENGTH && applicable.some((r) => hits(r, l)));
   return risky.length > 0 ? sha256(risky.map((l) => l.raw).join("\n")) : null;
 }
 
@@ -50,11 +50,14 @@ function hits(rule: CodeRule, line: LexedLine): boolean {
   return false;
 }
 
+/** TypeScript has no JSX in a .ts file: `<T>x` is a cast there. */
+const lexFile = (path: string, text: string, lang: SastLanguage): LexedLine[] => lexLines(text, lang, !/\.[cm]?ts$/i.test(path));
+
 /** Scans text as the given language. */
 export function scanCodeAs(path: string, text: string, lang: SastLanguage, rules: readonly CodeRule[] = CODE_RULES): Finding[] {
   const applicable = rules.filter((r) => r.languages.includes(lang) && (!r.fileRequires || r.fileRequires.test(text)));
   if (applicable.length === 0) return [];
-  const lines = lexLines(text, lang);
+  const lines = lexFile(path, text, lang);
   const rawLines = lines.map((l) => l.raw);
   const factor = pathConfidenceFactor(path);
   const required = new Map(applicable.filter((r) => r.restsOn === "fileRequires").map((r) => [r, lineOf(r.fileRequires!, text)]));

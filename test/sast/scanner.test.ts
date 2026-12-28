@@ -41,3 +41,32 @@ test("a finding names every line it takes to report it, and no more", () => {
   assert.deepEqual(lines(`cur.execute("SELECT * FROM t WHERE name = '%s'" % name)\nlog(name)\n`), [[1, 1]]);
   assert.deepEqual(lines(`cur.execute(\n    "SELECT * FROM t WHERE name = '%s'" % name\n)\nlog(name)\n`), [[1, 2]]);
 });
+
+test("a sign in a regular expression, in JSX or in HTML hides no code", () => {
+  const found = (path: string, text: string): string[] => scanCode(path, text).map((f) => `${f.ruleId.slice(8)}:${f.location!.startLine}`);
+  const cases: [string, string, string][] = [
+    ["a.js", "if (!/'/.test(m)) el.innerHTML = m;", "JS-XSS:1"],
+    ["a.js", "const r = /[/*]/; const v = eval(x);", "JS-EVAL:1"],
+    ["a.ts", "const r = /`/;\nconst v = eval(x);", "JS-EVAL:2"],
+    ["a.js", "const url = /^https?:\\/\\//; eval(x);", "JS-EVAL:1"],
+    ["a.js", "const s = `${v.replace(/`/g, \"\")}`;\nel.innerHTML = m;", "JS-XSS:2"],
+    ["a.js", "const s = `<b onclick=${() => { el.innerHTML = m; }}>`;", "JS-XSS:1"],
+    ["a.jsx", "const A = () => <p><b>Don't</b><i dangerouslySetInnerHTML={{ __html: m }} /></p>;", "JS-XSS:1"],
+    ["a.jsx", "const A = () => <p><b>Don't</b><i dangerouslySetInnerHTML={{ __html: m }} /><b>Don't</b></p>;", "JS-XSS:1"],
+    ["a.tsx", "const A = () => <p>/api/* and `</p>;\neval(x);", "JS-EVAL:2"],
+    ["a.rb", "return if m =~ /[\"#]/; eval(params[:code])", "RB-EVAL:1"],
+    ["a.php", "<p>Don't</p>\n<?php eval($x); ?>", "PHP-EVAL:2"],
+    ["a.php", "<?php // what's this ?><p>Don't</p><?php eval($x); ?>", "PHP-EVAL:1"],
+    ["a.py", "x = y \\' ; eval(x)", "PY-EVAL:1"],
+  ];
+  for (const [path, text, want] of cases) assert.deepEqual(found(path, text), [want], text);
+  // And what is a comment, a string or a quote in a pattern is still none of it.
+  for (const [path, text] of [
+    ["a.js", "const a = b / c; // eval(x)"],
+    ["a.js", "const a = f(b) / 2 + '/ eval(x)';"],
+    ["a.js", "const s = `eval(x) ${a} eval(x)`;"],
+    ["a.jsx", "const A = () => <p>{/* eval(x) */}</p>;"],
+    ["a.rb", 't.gsub(/[`*]/) { |c| "\\\\#{c}" }'],
+    ["a.php", "<?php $s = '\neval($x)\n'; # eval($x)"],
+  ] as const) assert.deepEqual(found(path, text), [], text);
+});

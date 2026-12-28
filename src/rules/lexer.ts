@@ -3,10 +3,12 @@
 //
 // A small, forgiving line lexer. It removes comments (line and block) and
 // records which characters sit inside string literals, so rules can ignore
-// code that only appears in comments or inside strings. It is not a parser:
-// regular-expression literals, heredocs and nested template expressions are
-// treated approximately, and an unterminated single-line string ends at the
-// end of its line.
+// code that only appears in comments or inside strings. It is not a parser,
+// but it knows where a quote or a comment sign means nothing: in a regular
+// expression, in the text of JSX and in the HTML around PHP. Taken for the
+// start of a string or a comment, such a sign would hide the code behind it.
+// The text of such a place stays in `code`, so that a wrong guess about it
+// hides nothing either. Heredocs are not known.
 
 export type LexLang = "js" | "python" | "go" | "ruby" | "php" | "java" | "shell";
 
@@ -24,7 +26,7 @@ interface LexSpec {
   blockComments: Array<[string, string]>;
   /** Quote delimiters, longest first. */
   quotes: string[];
-  /** Quotes whose strings may span lines. */
+  /** Quotes whose strings may span lines. Another one that is not closed on its line starts no string. */
   multiline: Set<string>;
   /** Quotes inside which a backslash does not escape. */
   raw: Set<string>;
@@ -34,101 +36,338 @@ interface LexSpec {
   hashBracketIsCode: boolean;
   /** `=begin` / `=end` block comments (Ruby). */
   rubyBlocks: boolean;
-  /** A line comment also ends at LINE_SEPARATOR. */
-  separators?: true;
+  /** What ends a line comment before the line does. */
+  commentEnd?: RegExp;
+  /** All strings may span lines, but each line is read on its own: an open one ends with its line (Ruby). */
+  openStrings?: true;
+  /** The language has regular expression literals, and one can stand behind these words. Behind another word a slash divides. */
+  beforeRegex?: Set<string>;
 }
-
-const SPECS: Record<LexLang, LexSpec> = {
-  js: { separators: true, lineComments: ["//"], blockComments: [["/*", "*/"]], quotes: ['"', "'", "`"], multiline: new Set(["`"]), raw: new Set(), hashNeedsSpace: false, hashBracketIsCode: false, rubyBlocks: false },
-  go: { lineComments: ["//"], blockComments: [["/*", "*/"]], quotes: ['"', "'", "`"], multiline: new Set(["`"]), raw: new Set(["`"]), hashNeedsSpace: false, hashBracketIsCode: false, rubyBlocks: false },
-  java: { lineComments: ["//"], blockComments: [["/*", "*/"]], quotes: ['"""', '"', "'"], multiline: new Set(['"""']), raw: new Set(), hashNeedsSpace: false, hashBracketIsCode: false, rubyBlocks: false },
-  php: { lineComments: ["//", "#"], blockComments: [["/*", "*/"]], quotes: ['"', "'"], multiline: new Set(['"', "'"]), raw: new Set(), hashNeedsSpace: false, hashBracketIsCode: true, rubyBlocks: false },
-  python: { lineComments: ["#"], blockComments: [], quotes: ['"""', "'''", '"', "'"], multiline: new Set(['"""', "'''"]), raw: new Set(), hashNeedsSpace: false, hashBracketIsCode: false, rubyBlocks: false },
-  ruby: { lineComments: ["#"], blockComments: [], quotes: ['"', "'", "`"], multiline: new Set(), raw: new Set(), hashNeedsSpace: false, hashBracketIsCode: false, rubyBlocks: true },
-  shell: { lineComments: ["#"], blockComments: [], quotes: ['"', "'"], multiline: new Set(['"', "'"]), raw: new Set(["'"]), hashNeedsSpace: true, hashBracketIsCode: false, rubyBlocks: false },
-};
-
-type Mode = { kind: "code" } | { kind: "block"; end: string } | { kind: "string"; quote: string } | { kind: "rubyBlock" };
 
 /** Signs that end a line for JavaScript, and with it a comment, but not a string. Editors show them as a part of the line. */
 export const LINE_SEPARATOR = /[\u2028\u2029]/;
 
-/** Splits text into lines and lexes each one. */
-export function lexLines(text: string, lang: LexLang): LexedLine[] {
-  const spec = SPECS[lang];
-  // A carriage return alone ends a line for JavaScript and Python too. Taken for part of the line, it hides what follows a comment.
-  const lines = text.split(/\r\n|\n|\r/);
-  const out: LexedLine[] = [];
-  let mode: Mode = { kind: "code" };
-  for (const raw of lines) {
-    const r = lexLine(raw, spec, mode);
-    mode = r.mode;
-    out.push(r.line);
-  }
-  return out;
+const words = (list: string): Set<string> => new Set(list.split(" "));
+
+const SPECS: Record<LexLang, LexSpec> = {
+  js: { commentEnd: LINE_SEPARATOR, beforeRegex: words("await case default delete do else extends in instanceof new of return throw typeof void yield"), lineComments: ["//"], blockComments: [["/*", "*/"]], quotes: ['"', "'", "`"], multiline: new Set(["`"]), raw: new Set(), hashNeedsSpace: false, hashBracketIsCode: false, rubyBlocks: false },
+  go: { lineComments: ["//"], blockComments: [["/*", "*/"]], quotes: ['"', "'", "`"], multiline: new Set(["`"]), raw: new Set(["`"]), hashNeedsSpace: false, hashBracketIsCode: false, rubyBlocks: false },
+  java: { lineComments: ["//"], blockComments: [["/*", "*/"]], quotes: ['"""', '"', "'"], multiline: new Set(['"""']), raw: new Set(), hashNeedsSpace: false, hashBracketIsCode: false, rubyBlocks: false },
+  php: { commentEnd: /\?>/, lineComments: ["//", "#"], blockComments: [["/*", "*/"]], quotes: ['"', "'"], multiline: new Set(['"', "'"]), raw: new Set(), hashNeedsSpace: false, hashBracketIsCode: true, rubyBlocks: false },
+  python: { lineComments: ["#"], blockComments: [], quotes: ['"""', "'''", '"', "'"], multiline: new Set(['"""', "'''"]), raw: new Set(), hashNeedsSpace: false, hashBracketIsCode: false, rubyBlocks: false },
+  ruby: { openStrings: true, beforeRegex: words("and case do else elsif if in not or return then unless until when while"), lineComments: ["#"], blockComments: [], quotes: ['"', "'", "`"], multiline: new Set(), raw: new Set(), hashNeedsSpace: false, hashBracketIsCode: false, rubyBlocks: true },
+  shell: { lineComments: ["#"], blockComments: [], quotes: ['"', "'"], multiline: new Set(['"', "'"]), raw: new Set(["'"]), hashNeedsSpace: true, hashBracketIsCode: false, rubyBlocks: false },
+};
+
+/** `html` stands around PHP. `attribute`: a string in a tag of JSX, which may span lines and has no escapes. */
+type Mode = { kind: "code" } | { kind: "block"; end: string } | { kind: "string"; quote: string; attribute?: boolean } | { kind: "rubyBlock" } | { kind: "html" };
+
+/**
+ * What is open in JavaScript: a bracket, `${` in a template, a tag of JSX, the
+ * text of an element, or type arguments in a tag. `value`: what the bracket
+ * closes is a value, so that a slash behind it divides.
+ */
+interface Open {
+  what: "(" | "{" | "${" | "tag" | "closing tag" | "types" | "text";
+  value: boolean;
 }
 
-function lexLine(raw: string, spec: LexSpec, start: Mode): { line: LexedLine; mode: Mode } {
-  const chars = raw.split("");
-  const inString = new Uint8Array(raw.length);
-  let mode: Mode = start;
+interface State {
+  lang: LexLang;
+  spec: LexSpec;
+  jsx: boolean;
+  mode: Mode;
+  /** Innermost last. */
+  open: Open[];
+  /** The last word or sign, and whether an expression can end with it. */
+  last: string;
+  value: boolean;
+}
+
+/** Splits text into lines and lexes each one. `jsx`: whether a tag can stand where JavaScript has an expression. */
+export function lexLines(text: string, lang: LexLang, jsx = true): LexedLine[] {
+  const s: State = { lang, spec: SPECS[lang], jsx, mode: { kind: lang === "php" ? "html" : "code" }, open: [], last: "", value: false };
+  // A carriage return alone ends a line for JavaScript and Python too. Taken for part of the line, it hides what follows a comment.
+  return text.split(/\r\n|\n|\r/).map((raw) => lexLine(raw, s));
+}
+
+/** What means nothing in a language without regular expressions. */
+const PLAIN = /[^'"`#/?]+/y;
+const WORD = /\d[\w.]*|[\w$\u00aa-\u1fff\u2070-\uffff]+/y;
+const PHP_OPEN = /<\?(?!xml)(?:php|=)?/gi;
+const JSX_SIGN = /[{}<]/g;
+/** How often a line is searched for the end of a regular expression in vain, which keeps the work linear. */
+const MAX_VAIN = 20;
+
+/** Where the first match at or after `i` starts, or the length of the text. */
+function indexOf(re: RegExp, text: string, i: number): number {
+  re.lastIndex = i;
+  return re.exec(text)?.index ?? text.length;
+}
+
+function lengthAt(re: RegExp, text: string, i: number): number {
+  re.lastIndex = i;
+  return re.test(text) ? re.lastIndex - i : 0;
+}
+
+function lexLine(raw: string, s: State): LexedLine {
+  const { spec } = s;
   if (spec.rubyBlocks) {
-    if (mode.kind === "rubyBlock") {
-      const end = /^=end\b/.test(raw);
-      return { line: blank(raw), mode: end ? { kind: "code" } : mode };
+    if (s.mode.kind === "rubyBlock") {
+      if (/^=end\b/.test(raw)) s.mode = { kind: "code" };
+      return blank(raw);
     }
-    if (mode.kind === "code" && /^=begin\b/.test(raw)) return { line: blank(raw), mode: { kind: "rubyBlock" } };
+    if (/^=begin\b/.test(raw)) {
+      s.mode = { kind: "rubyBlock" };
+      return blank(raw);
+    }
+    s.value = false;
   }
+  const inString = new Uint8Array(raw.length);
+  let chars: string[] | undefined;
+  const erase = (from: number, to: number): number => {
+    chars ??= raw.split("");
+    for (let k = from; k < to; k++) chars[k] = " ";
+    return to;
+  };
+  /** Quotes that are not closed on this line. Those that follow have a backslash in front, or they would close it. */
+  let loose = "";
+  let vain = 0;
+  let escapedEnd = false;
   let i = 0;
   while (i < raw.length) {
+    const { mode } = s;
     if (mode.kind === "block") {
       const end = raw.indexOf(mode.end, i);
-      const stop = end === -1 ? raw.length : end + mode.end.length;
-      for (let k = i; k < stop; k++) chars[k] = " ";
-      i = stop;
-      if (end !== -1) mode = { kind: "code" };
+      i = erase(i, end === -1 ? raw.length : end + mode.end.length);
+      if (end !== -1) s.mode = { kind: "code" };
+      continue;
+    }
+    if (mode.kind === "html") {
+      i = indexOf(PHP_OPEN, raw, i);
+      if (i === raw.length) break;
+      i = PHP_OPEN.lastIndex;
+      s.mode = { kind: "code" };
       continue;
     }
     if (mode.kind === "string") {
-      const q = mode.quote;
-      if (raw[i] === "\\" && !spec.raw.has(q)) {
-        inString[i] = 1;
-        if (i + 1 < raw.length) inString[i + 1] = 1;
+      const { quote, attribute } = mode;
+      const end = stringEnd(raw, i, quote, !attribute && !spec.raw.has(quote), s.lang === "js" && quote === "`");
+      escapedEnd = end > raw.length;
+      if (end === raw.length && !spansLines(mode, spec) && !spec.openStrings) {
+        loose += quote;
+        s.mode = { kind: "code" };
+        continue;
+      }
+      inString.fill(1, i, end);
+      i = end;
+      if (i >= raw.length) break;
+      s.mode = { kind: "code" };
+      if (raw.startsWith(quote, i)) {
+        i += quote.length;
+        s.value = true;
+        s.last = quote;
+      } else {
         i += 2;
-        continue;
+        enter(s, "${", false);
       }
-      if (raw.startsWith(q, i)) {
-        i += q.length;
-        mode = { kind: "code" };
-        continue;
-      }
-      inString[i] = 1;
-      i++;
       continue;
     }
-    const lineComment = spec.lineComments.find((c) => raw.startsWith(c, i) && commentAllowed(raw, i, c, spec));
-    if (lineComment !== undefined) {
-      while (i < raw.length && !(spec.separators && LINE_SEPARATOR.test(raw[i]!))) chars[i++] = " ";
+    const top = s.open.at(-1)?.what;
+    if (top === "text") {
+      i = indexOf(JSX_SIGN, raw, i);
+      if (i < raw.length) i += textSign(s, raw, i);
+      continue;
+    }
+    const plain = spec.beforeRegex ? word(s, raw, i) : lengthAt(PLAIN, raw, i);
+    if (plain > 0) {
+      i += plain;
+      continue;
+    }
+    if (spec.lineComments.some((m) => raw.startsWith(m, i) && commentAllowed(raw, i, m, spec))) {
+      const end = spec.commentEnd ? raw.slice(i).search(spec.commentEnd) : -1;
+      i = erase(i, end === -1 ? raw.length : i + end);
       continue;
     }
     const block = spec.blockComments.find(([open]) => raw.startsWith(open, i));
     if (block) {
-      for (let k = i; k < i + block[0].length; k++) chars[k] = " ";
-      i += block[0].length;
-      mode = { kind: "block", end: block[1] };
+      i = erase(i, i + block[0].length);
+      s.mode = { kind: "block", end: block[1] };
       continue;
     }
     const quote = spec.quotes.find((q) => raw.startsWith(q, i));
-    if (quote !== undefined) {
+    const inTag = top === "tag" || top === "closing tag" || top === "types";
+    if (quote !== undefined && !loose.includes(quote)) {
       i += quote.length;
-      mode = { kind: "string", quote };
-      continue;
-    }
-    i++;
+      s.mode = { kind: "string", quote, attribute: inTag };
+    } else if (inTag) {
+      i += tagSign(s, raw, i);
+    } else if (spec.beforeRegex) {
+      const end = vain < MAX_VAIN && regexCanStart(s, raw, i) ? regexEnd(raw, i, s.lang) : undefined;
+      if (end === -1) vain++;
+      if (end !== undefined && end > 0) {
+        // A quote in it is none, also for a rule that looks for one.
+        for (; i < end; i++) if (spec.quotes.includes(raw[i]!)) inString[i] = 1;
+        s.value = true;
+        s.last = "/";
+      } else i += sign(s, raw, i);
+    } else if (s.lang === "php" && raw.startsWith("?>", i)) {
+      i += 2;
+      s.mode = { kind: "html" };
+    } else i++;
   }
-  if (mode.kind === "string" && !spec.multiline.has(mode.quote)) mode = { kind: "code" };
-  const code = chars.join("").trimEnd();
-  return { line: { raw, code, inString: inString.subarray(0, code.length) }, mode };
+  if (s.mode.kind === "string" && !escapedEnd && !spansLines(s.mode, spec)) s.mode = { kind: "code" };
+  const code = (chars?.join("") ?? raw).trimEnd();
+  return { raw, code, inString: inString.subarray(0, code.length) };
+}
+
+const spansLines = (string: { quote: string; attribute?: boolean }, spec: LexSpec): boolean => string.attribute === true || spec.multiline.has(string.quote);
+
+/** Where a string ends that goes on at `i`, or a `${` in it starts. The length of the text when neither is there, and one more when the end of the line is escaped. */
+function stringEnd(raw: string, i: number, quote: string, escapes: boolean, template: boolean): number {
+  while (i < raw.length) {
+    if (escapes && raw[i] === "\\") i += 2;
+    else if (raw.startsWith(quote, i) || (template && raw.startsWith("${", i))) return i;
+    else i++;
+  }
+  return i;
+}
+
+/** Reads white space and at most one word at `i`, and gives the number of characters. */
+function word(s: State, raw: string, i: number): number {
+  let at = i;
+  while (raw[at] === " " || raw[at] === "\t") at++;
+  const n = lengthAt(WORD, raw, at);
+  if (n > 0) {
+    const w = raw.slice(at, at + n);
+    // The name of a member can be any word.
+    const member = s.last === ".";
+    s.value = member || !s.spec.beforeRegex!.has(w);
+    s.last = member ? `.${w}` : w;
+  }
+  return at + n - i;
+}
+
+function enter(s: State, what: Open["what"], value: boolean): void {
+  s.open.push({ what, value });
+  s.value = false;
+  s.last = what;
+}
+
+/** Closes the nearest brace, and with it what was left open inside. */
+function closeBrace(s: State): void {
+  let o = s.open.pop();
+  while (o !== undefined && o.what !== "{" && o.what !== "${") o = s.open.pop();
+  if (o?.what === "${") s.mode = { kind: "string", quote: "`" };
+  s.value = o?.value ?? false;
+  s.last = "}";
+}
+
+/** Words whose parentheses are no value. */
+const CONDITION = words("if while for with");
+/** Words and signs with a block behind them, and no object. */
+const BEFORE_BLOCK = new Set(["", ";", "{", "}", ">", "else", "do"]);
+
+/** Reads a sign of code at `i`, and gives the number of characters. */
+function sign(s: State, raw: string, i: number): number {
+  const c = raw[i]!;
+  if (s.lang === "js") {
+    // Counting up or down, and the "!" behind a value in TypeScript.
+    if ((c === "+" || c === "-") && raw[i + 1] === c) return 2;
+    if (c === "!" && s.value && raw[i + 1] !== "=" && /\S/.test(raw[i - 1] ?? " ")) return 1;
+    if (c === "(") {
+      enter(s, "(", !CONDITION.has(s.last));
+      return 1;
+    }
+    if (c === "{") {
+      enter(s, "{", !s.value && !BEFORE_BLOCK.has(s.last));
+      return 1;
+    }
+    if (c === "}") {
+      closeBrace(s);
+      return 1;
+    }
+    if (c === "<" && s.jsx && !s.value && /[A-Za-z_$>]/.test(raw[i + 1] ?? "") && !TYPE_PARAMETERS.test(raw.slice(i, i + 200))) {
+      enter(s, "tag", true);
+      return 1;
+    }
+  }
+  s.value = c === ")" || c === "]" || c === "}";
+  if (c === ")" && s.open.at(-1)?.what === "(") s.value = s.open.pop()!.value;
+  s.last = c;
+  return 1;
+}
+
+/** `<T,>(x: T) => x` and `<T extends U>(x: T): T` are functions in TypeScript and no tags. */
+const TYPE_PARAMETERS = /^<(?:const\s+)?[A-Za-z_$][\w$]*(?:\s*[,=]|\s+extends\b(?!\s*[=/>])|>\s*\((?:\s*$|.*(?:=>|\)\s*:)))/;
+
+/** Reads a sign in the text of an element. */
+function textSign(s: State, raw: string, i: number): number {
+  if (raw[i] === "{") enter(s, "{", true);
+  // It cannot stand there, so this was no text.
+  else if (raw[i] === "}") closeBrace(s);
+  else if (raw[i + 1] === "/") enter(s, "closing tag", true);
+  else if (/[A-Za-z_$>]/.test(raw[i + 1] ?? "")) enter(s, "tag", true);
+  return 1;
+}
+
+/** Reads a sign in a tag. */
+function tagSign(s: State, raw: string, i: number): number {
+  const c = raw[i];
+  const top = s.open.at(-1)!;
+  if (c === "{") enter(s, "{", true);
+  else if (c === "}") closeBrace(s);
+  else if (c === "<") enter(s, "types", true);
+  else if (c === ">" && raw[i - 1] !== "=") {
+    if (top.what === "tag" && raw[i - 1] !== "/") {
+      top.what = "text";
+      return 1;
+    }
+    s.open.pop();
+    if (top.what === "closing tag" && s.open.at(-1)?.what === "text") s.open.pop();
+    s.value = true;
+    s.last = ">";
+  }
+  return 1;
+}
+
+/** Whether a slash, or `%r` in Ruby, can start a regular expression and is no division. */
+function regexCanStart(s: State, raw: string, i: number): boolean {
+  if (s.lang === "ruby") {
+    // An argument without parentheses: `split /,/`.
+    const argument = /[\w$]$/.test(s.last) && /\s/.test(raw[i - 1] ?? "");
+    if (raw[i] === "%") return /^%r[^\w\s]/.test(raw.slice(i, i + 3)) && (!s.value || argument);
+    return raw[i] === "/" && (!s.value || (argument && !/[\s=]/.test(raw[i + 1] ?? " ")));
+  }
+  return raw[i] === "/" && !s.value;
+}
+
+const CLOSING: Record<string, string> = { "{": "}", "(": ")", "[": "]", "<": ">" };
+
+/** The end of the regular expression that starts at `i`, or -1 when it has none on this line. */
+function regexEnd(raw: string, i: number, lang: LexLang): number {
+  const start = raw[i] === "%" ? i + 2 : i;
+  const open = raw[start]!;
+  const close = CLOSING[open] ?? open;
+  let inClass = false;
+  let depth = 0;
+  /** Braces that are open in Ruby code between "#{" and "}". */
+  let braces = 0;
+  for (let k = start + 1; k < raw.length; k++) {
+    const c = raw[k];
+    if (c === "\\") k++;
+    else if (lang === "js" && (inClass ? c === "]" : c === "[")) inClass = !inClass;
+    else if (inClass) continue;
+    else if (braces > 0) braces += c === "{" ? 1 : c === "}" ? -1 : 0;
+    else if (lang === "ruby" && c === "#" && raw[k + 1] === "{") {
+      braces = 1;
+      k++;
+    } else if (c === close && depth-- === 0) {
+      const flags = /^[a-z]*(?![\w$])/.exec(raw.slice(k + 1, k + 20));
+      return flags ? k + 1 + flags[0].length : -1;
+    } else if (c === open) depth++;
+  }
+  return -1;
 }
 
 function commentAllowed(raw: string, i: number, marker: string, spec: LexSpec): boolean {

@@ -13,6 +13,7 @@ Now `fail`:
 - A known malicious package (an advisory id or alias that starts with `MAL-`) is `critical`. It was `medium`, because such records carry no score. The fix is to remove the package and rotate credentials, never to upgrade.
 - Vulnerable releases that a lockfile hides behind another name or version: npm, pnpm, yarn and bun entries whose download URL names another release are matched under both, and hold the scan.
 - A lockfile entry whose download address does not belong to the package and version it states (`BF-SCA-WRONG-DOWNLOAD`, high): `{"version": "4.17.21", "resolved": "https://files.example.test/old.tgz"}` in package-lock.json, and the same in the lockfiles of pnpm, yarn, bun, uv, poetry and composer. Package managers follow the address, while only the version was compared with advisories. Registries of your own are recognized by the form of their addresses. See `docs/ARCHITECTURE.md` for the forms and for how to accept another one.
+- Risky code that a quote or a comment sign in front of it hid from the code rules: one in a regular expression (`if (!/'/.test(m)) el.innerHTML = m;`), in the text of JSX (`<b>Don't</b>`), in the HTML around PHP, or a quote that nothing closes on its line. In JavaScript and PHP the rest of the file could go unread. Code in the `${}` of a JavaScript template is read too, so `Math.random()` in a template that makes an id or a token is reported like one that is added to a string.
 - Vulnerable packages in `gems.locked`, in custom Pipfile categories, and in requirements files with unusual line breaks, quoting or `-r` spelling.
 - Vulnerable packages in lockfiles committed under `vendor`, `dist`, `build`, `target`, `node_modules` or `.venv`. These lockfiles were not read.
 
@@ -60,6 +61,7 @@ Manifests and unpinned requirements in test, example, documentation and template
 ### Fixed
 
 - A carriage return alone ends a line for the code and configuration rules, and U+2028 or U+2029 ends a line comment in JavaScript. Code after such a comment was taken for part of it.
+- A backtick in a regular expression of Ruby is not taken for a shell command.
 - A Kubernetes manifest with quoted keys is checked, and one with `{{ name }}` in a comment is no template. A real template is named in `coverage.incompleteFiles`.
 - `USER` inside a here document of a Dockerfile is not taken for the instruction.
 - `bf routine` no longer closes a finding whose file is there and is not scanned any more.

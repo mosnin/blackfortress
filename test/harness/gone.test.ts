@@ -108,6 +108,20 @@ test("verify: a report that ended while its line still stands does not pass", { 
   }
 });
 
+test("verify: a sign in front of the reported code that only looks like a quote does not end the report", { skip: !gitAvailable() }, async () => {
+  const jsx = (text: string): string => `const A = () => <p><b>${text}</b><i dangerouslySetInnerHTML={{ __html: req.query.m }} /></p>;\n`;
+  const cases: [string, string, string, string][] = [
+    ["XSS", "a.js", "el.innerHTML = req.query.m;\n", "if (!/'/.test(req.query.m)) el.innerHTML = req.query.m;\n"],
+    ["EVAL", "a.js", "const v = eval(req.body.expr);\n", "const r = /[/*]/; const v = eval(req.body.expr);\n"],
+    ["XSS", "a.jsx", jsx("Do not"), jsx("Don't")],
+  ];
+  for (const [rule, file, before, after] of cases) {
+    const r = await repaired(`BF-CODE-JS-${rule}`, { [file]: before }, { [file]: after });
+    assert.equal(r.verdict, "rejected", after);
+    assert.match(r.reasons.join("\n"), new RegExp(`new finding: BF-CODE-JS-${rule} `), after);
+  }
+});
+
 test("verify: a line that went where bf does not look, or cannot, does not pass", { skip: !gitAvailable() }, async () => {
   const large = (text: string): string => `${text}${"// filler\n".repeat(220_000)}`;
   const moved: [string, Record<string, string | Buffer | null>, RegExp][] = [
