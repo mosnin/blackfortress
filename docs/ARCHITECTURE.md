@@ -78,7 +78,7 @@ The sca scanner reports `partial`, so the verdict is `hold`, and names the file 
 
 - a lockfile was left out: excluded by policy, over 64 MiB, not UTF-8 text, a symlink to something that is not itself scanned, or left out by a sparse checkout;
 - its format is not supported: a newer or older format version, or one of `bun.lockb`, `deno.lock`, `pdm.lock`, `pylock.toml`, `packages.lock.json`, `gradle.lockfile`, `pubspec.lock`, `mix.lock`, `Podfile.lock`, `Package.resolved`. Packages that can still be read from a newer version are matched as well;
-- it does not parse, holds merge conflict markers, is truncated or emptied (it refers to packages it does not list, or its closing section is missing), has entries without a readable version, or has npm entries whose download URL names another release than the entry does;
+- it does not parse, holds merge conflict markers, is truncated or emptied (it refers to packages it does not list, or its closing section is missing), has entries without a readable version, nests packages more than 64 deep, or has npm entries whose download URL names another release than the entry does;
 - a manifest declares dependencies and no lockfile covers it: `package.json`, `pyproject.toml`, `Pipfile`, `Cargo.toml`, `Gemfile`, `gems.rb`, `composer.json`, `pom.xml`, `build.gradle`, `build.gradle.kts`, `packages.config`, `Directory.Packages.props`, `Directory.Build.props`, `Directory.Build.targets` and .NET project files. This includes manifests that are excluded by policy, too large, UTF-16 or symlinks. A lockfile further up covers it only when it lists the project as a member. When that lockfile cannot be read, the workspace globs beside it decide;
 - a requirements file has requirements without an exact version, and neither a Python lockfile nor a requirements file beside it pins them. A pin behind an environment marker does not count: where the marker is false, pip takes any version. Such a package has `conditional` set.
 
@@ -106,13 +106,19 @@ An address belongs to the entry when it has a form that registries use and names
 
 - npm: `name/-/name-1.0.0.tgz` and its variants at the public registry, Verdaccio, Nexus, Artifactory, Azure Artifacts, CodeArtifact, GitLab and Gitea, `download/@scope/name/1.0.0/<hash>` at GitHub Packages, `name/1.0.0.tgz` at JSR, and the bare file name of a yarn 1 offline mirror.
 - Python: a wheel or source archive whose file name names the project and the version, on any host.
-- Composer: the archive a git host builds from the repository and commit that the entry gives as its source, or an address that names the package and its version or commit.
+- Composer: the archive a git host builds from the repository and commit that the entry gives as its source, a file attached to a GitHub release of that repository under the tag of the version, or an address that names the package and its version or commit. At wordpress.org that is the release archive for packages that are WordPress itself (`roots/wordpress-full`, `roots/wordpress-no-content`), and the archive of the plugin or theme for those of WP Packages and WordPress Packagist.
 
 An alias belongs when its target does. An entry that says itself that it comes from git, a folder or an archive is not reported. That is the case when the version or the key holds the address and something asks for it: a manifest, an override or another entry. In a scan that has only the lockfile nobody can be asked, and the entry is named in `notCompared` alone. `coverage.notCompared` names those that come from the web.
 
 The host is not judged, because companies run registries of their own: an address of the right form on a host of an attacker is not reported, so read the hosts in a lockfile change. The address does not prove what the archive holds either. In a composer.lock it names a commit, and only the source beside it says that the commit is of that version. When both the source and the archive of an entry lead to the same other repository, nothing in the file says so. Lockfiles of Go, Rust and Ruby hold no address per version.
 
-A package whose repository moved can be reported although nothing is wrong: composer.lock then has the old host in one address and the new one in the other. Update the entry, or accept it as below.
+An npm entry that links to a folder (`"link": true`) belongs when the folder is a member of the workspace in `package.json`, or when somebody asks for it. A link in the place of a range from the registry is reported, as it is for pnpm and bun.
+
+These are reported although nothing may be wrong. Update the entry, or accept it as below:
+
+- A package whose repository moved: composer.lock then has the old host in one address and the new one in the other.
+- A package that `composer.json` defines itself (`"type": "package"`) when the definition is out of date: only the address in it now counts as asked for, and composer.lock still has the earlier one. `composer update` for that package writes it again. A definition in a file that a plugin merges in is not read.
+- A plugin that WordPress Packagist takes from its trunk (`plugin/NAME.zip`): the address has no version, so what it installs changes while the lockfile states one.
 
 A registry whose addresses do not name package and version is reported for every entry. Accept it with an ignore that has the `path` and `"ruleId": "BF-SCA-WRONG-DOWNLOAD"`. An ignore by fingerprint covers one package at one address.
 

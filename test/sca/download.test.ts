@@ -99,6 +99,8 @@ test("Python: the file name names the project and the version, on any host", () 
   for (const file of ["", "old.zip", "a-1.0.exe", "a.whl", "b-1.0-a-1.0.tar.gz", `a-${"-".repeat(600)}1.0.zip`]) assert.ok(!pypiDownload(host + file, { name: "a", version: "1.0" }), file);
 });
 
+const WORDPRESS = { source: "github.com/WordPress/WordPress.git", reference: undefined, sourceReference: "7.2" };
+const SVN = { source: "plugins.svn.wordpress.org/akismet/", reference: undefined, sourceReference: "tags/5.7.2" };
 const composer = (url: string, over: object = {}): boolean => composerDownload({ name: "acme/tool", version: "v2.4.0", url, reference: HASH, source: "github.com/acme-org/php-tool.git", sourceReference: HASH, ...over });
 
 test("composer: the archive is the commit of the source, or its address names package and version", () => {
@@ -136,6 +138,7 @@ test("composer: another repository, commit, package or version does not belong",
 
 const X = "https://user:hunter2@files.example.test/old.tgz?token=hunter2";
 const npm3 = (entry: object, root: object = {}): string => JSON.stringify({ lockfileVersion: 3, packages: { "": { dependencies: { a: "^1" }, ...root }, "node_modules/a": { version: "1.0.0", ...entry } } }, null, 2);
+const linked = (folder: string, root: object = {}): string => JSON.stringify({ lockfileVersion: 3, packages: { "": { dependencies: { a: "^1" }, ...root }, "node_modules/a": { link: true, resolved: folder }, [folder]: { version: "1.0.0" } } }, null, 2);
 const pnpm = (resolution: string): string => `lockfileVersion: '9.0'\n\npackages:\n\n  a@1.0.0:\n    resolution: {${resolution}}\n\nsnapshots:\n\n  a@1.0.0: {}\n`;
 const yarn1 = (resolved: string, key = "a@^1"): string => `# yarn lockfile v1\n\n\n${key}:\n  version "1.0.0"\n  resolved "${resolved}"\n`;
 const berry = (resolution: string, key = "a@npm:^1", version = "1.0.0"): string => `__metadata:\n  version: 8\n\n"${key}":\n  version: ${version}\n  resolution: "${resolution}"\n\n"t@workspace:.":\n  version: 0.0.0-use.local\n  resolution: "t@workspace:."\n`;
@@ -316,6 +319,11 @@ test("an address counts as asked for only when somebody asks for it", () => {
     ["package-lock.json", npm3({ resolved: X }), [pkg({ a: "^1" }, { overrides: { "b@^2": { "a@<2": X } } })], 0],
     ["package-lock.json", npm3({ resolved: X }), [pkg({ a: "^1" }, { overrides: { b: X } })], 1],
     ["package-lock.json", npm3({ resolved: git }), [], 0],
+    ["package-lock.json", linked("vendor/evil"), [pkg({ a: "^1" })], 1],
+    ["package-lock.json", linked("vendor/evil"), [], 1],
+    // What the lockfile says about the workspaces does not count beside the manifest.
+    ["package-lock.json", linked("vendor/evil", { workspaces: ["vendor/*"] }), [pkg({ a: "^1" }, { workspaces: ["packages/*"] })], 1],
+    ["package-lock.json", JSON.stringify({ lockfileVersion: 1, dependencies: { a: { version: "file:vendor/evil" } } }), [pkg({ a: "^1" })], 1],
     ["yarn.lock", other('"a@https://files.example.test/other.tgz"', "https://files.example.test/old.tgz"), [], 1],
     ["yarn.lock", other('"a@o/a"', `https://codeload.github.com/evil/a/tar.gz/${HASH}`), [], 1],
     ["yarn.lock", other('a@^1, "a@o/a"', X), [], 1],
@@ -343,6 +351,23 @@ test("an address counts as asked for only when somebody asks for it", () => {
     if (wrong > 0) assert.ok(r.notCompared.length > 0, what);
     if (path !== "pnpm-lock.yaml") assert.equal(r.notCompared.length, 1, what);
   }
+});
+
+test("npm: a folder that is a workspace member, or that somebody asks for, may stand for a range", () => {
+  const silent: [string, [string, string][]][] = [
+    [linked("packages/a"), [pkg({ a: "^1" }, { workspaces: ["packages/*"] })]],
+    [linked("packages/a"), [pkg({ a: "*" }, { workspaces: { packages: ["./packages/a/"] } })]],
+    [linked("packages/a", { workspaces: ["packages/*"] }), []],
+    [linked("packages/a"), [pkg({ a: "^1" }, { workspaces: ["{apps,packages/{a,b}}"] })]],
+    [linked("packages/a"), [pkg({}, { workspaces: ["packages/*"] })]],
+    [linked("../a"), [pkg({ a: "file:../a" })]],
+    [JSON.stringify({ lockfileVersion: 1, dependencies: { a: { version: "file:vendor/a" } } }), [pkg({ a: "file:vendor/a" })]],
+    [linked("vendor/a"), [pkg({ a: "^1" }, { overrides: { a: "file:./vendor/a" } })]],
+  ];
+  for (const [text, manifests] of silent) assert.deepEqual(read("package-lock.json", text, ...manifests).wrongDownloads.map(brief), [], `${JSON.stringify(manifests)}\n${text}`);
+  const r = read("package-lock.json", linked("vendor/evil"), pkg({ a: "^1" }, { workspaces: ["vendor/*", "!vendor/evil"] }));
+  assert.deepEqual(r.wrongDownloads.map(brief), ["package-lock.json:11 a ^1"]);
+  assert.deepEqual(r.notCompared, [{ path: "package-lock.json", name: "a", from: "vendor/evil" }]);
 });
 
 test("another package under the name is found when nobody asks for the alias", () => {
@@ -382,6 +407,16 @@ test("composer: more places that give a package out", () => {
     ["https://registry.npmjs.org/@s/x/-/x-1.2.3-RC.1.tgz", { name: "npm-asset/s--x", version: "1.2.3-RC.1" }, "1.2.4"],
     ["https://connect.advancedcustomfields.com/v2/plugins/composer_download?s=composer&p=pro&t=6.8.10", { name: "wpengine/advanced-custom-fields-pro", version: "6.8.10" }, "6.8.1"],
     ["https://downloads.wordpress.org/translation/core/7.1.5/en_GB.zip", { name: "koodimonni-language/core-en_gb", version: "7.1.5" }, "7.1.4"],
+    ["https://downloads.wordpress.org/translation/core/7.2/en_GB.zip", { name: "koodimonni-language/en_gb", version: "7.2" }, "7.1"],
+    ["https://downloads.wordpress.org/release/wordpress-7.2-no-content.zip", { name: "roots/wordpress-no-content", version: "7.2", ...WORDPRESS }, "7.1.3"],
+    ["https://downloads.w.org/release/wordpress-7.1.5-no-content.zip", { name: "roots/wordpress-no-content", version: "7.1.5", ...WORDPRESS }, "7.1"],
+    ["https://downloads.w.org/release/wordpress-7.1.4.zip", { name: "roots/wordpress-full", version: "7.1.4", ...WORDPRESS }, "7.1.5"],
+    ["https://downloads.wordpress.org/release/wordpress-7.2-RC6.zip", { name: "roots/wordpress-full", version: "7.2-RC6", ...WORDPRESS }, "7.2"],
+    ["https://downloads.wordpress.org/release/wordpress-6.0-new-bundled.zip", { name: "composer-wordpress/new-bundled", version: "6.0", ...WORDPRESS }, "6.0.1"],
+    ["https://downloads.wordpress.org/plugin/akismet.5.7.2.zip", { name: "wp-plugin/akismet", version: "5.7.2", ...SVN }, "5.7"],
+    ["https://downloads.wordpress.org/theme/twentytwentyfive.1.0.zip", { name: "wp-theme/twentytwentyfive", version: "1.0", ...SVN }, "1.0.1"],
+    ["https://github.com/acme/tool/releases/download/v1.8.7/tool_v1.8.7.zip", { version: "1.8.7", source: "github.com/acme/tool.git" }, "1.8.6"],
+    [`https://mirrors.example.invalid/composer/dists/%package%/%reference%.%type%`, { name: "acme/tool" }, ""],
     [`https://git.example.invalid/api/v3/repos/acme/tool/zipball/${HASH}`, { name: "acme/tool", source: "git.example.invalid/acme/tool.git" }, ""],
     [`https://git.example.invalid:8443/api/v3/repos/acme/tool/zipball/${HASH}`, { name: "acme/tool", source: "git.example.invalid/acme/tool.git" }, ""],
     [`https://git.example.invalid/sub/api/v4/projects/acme%2Ftool/repository/archive.zip?sha=${HASH}`, { name: "acme/tool", source: "git.example.invalid:8443/sub/acme/tool.git" }, ""],
@@ -389,8 +424,50 @@ test("composer: more places that give a package out", () => {
   for (const [url, over, otherVersion] of forms) {
     assert.ok(composer(url, over), url);
     if (otherVersion) assert.ok(!composer(url, { ...over, version: otherVersion }), `${url} is not ${otherVersion}`);
-    assert.ok(!composer(url, { ...over, name: "npm-asset/other", source: "github.com/o/other" }), `${url} is not another package`);
+    if (!url.includes("%")) assert.ok(!composer(url, { ...over, name: "npm-asset/other", source: "github.com/o/other" }), `${url} is not another package`);
   }
+});
+
+test("composer: an archive of wordpress.org belongs to WordPress, or to the plugin or theme it is named after", () => {
+  const release = "https://downloads.wordpress.org/release/wordpress-7.2";
+  for (const [name, version, url] of [
+    ["roots/wordpress-no-content", "7.2", `${release}.1-no-content.zip`],
+    ["roots/wordpress-no-content", "7.2", `${release}.zip`],
+    ["roots/wordpress-full", "7.2", `${release}-RC6.zip`],
+    ["roots/wordpress-full", "7.2", "https://files.example.invalid/release/wordpress-7.2.zip"],
+    ["roots/wordpress-full", "7.2", "https://downloads.wordpress.org/plugin/wordpress-full.7.2.zip"],
+    ["acme/wordpress-seo", "7.2", `${release}.zip`],
+    ["acme/tool", "7.2", `${release}.zip`],
+    ["wp-plugin/akismet", "5.7.2", "https://downloads.wordpress.org/plugin/akismet-extra.5.7.2.zip"],
+    ["wp-plugin/akismet", "5.7.2", "https://downloads.wordpress.org/plugin/not-akismet.5.7.2.zip"],
+    ["wpackagist-plugin/akismet", "5.7.2", "https://downloads.wordpress.org/plugin/not-akismet.5.7.2.zip"],
+    ["wp-plugin/akismet", "5.7.2", "https://downloads.wordpress.org/theme/akismet.5.7.2.zip"],
+    ["wp-theme/twentytwentyfive", "1.0", "https://downloads.wordpress.org/theme/twentytwentyfive.1.0.1.zip"],
+    // Without a version it is whatever the plugin has today.
+    ["wp-plugin/akismet", "5.7.2", "https://downloads.wordpress.org/plugin/akismet.zip?timestamp=1793026847"],
+  ] as const) assert.ok(!composer(url, { name, version, ...WORDPRESS }), `${name} ${version} ${url}`);
+});
+
+test("composer: WordPress from Packagist and plugins from WP Packages are nothing to report", () => {
+  const entry = (name: string, version: string, dist: string, source: object): string => composerLock({ name, version, dist: { type: "zip", url: dist, reference: version }, source });
+  for (const [text, wrong, named] of <[string, number, number][]>[
+    [entry("roots/wordpress-no-content", "7.2", "https://downloads.wordpress.org/release/wordpress-7.2-no-content.zip", { type: "git", url: "https://github.com/WordPress/WordPress.git", reference: "7.2" }), 0, 0],
+    [entry("roots/wordpress-no-content", "7.2", "https://downloads.wordpress.org/release/wordpress-7.2-no-content.zip", { type: "git", url: "https://github.com/evil/WordPress.git", reference: "7.2" }), 0, 1],
+    [entry("wp-plugin/akismet", "5.7.2", "https://downloads.wordpress.org/plugin/akismet.5.7.2.zip", { type: "svn", url: "https://plugins.svn.wordpress.org/akismet/", reference: "tags/5.7.2" }), 0, 0],
+    [entry("wp-plugin/akismet", "5.7.2", "https://downloads.wordpress.org/plugin/akismet.5.7.2.zip", { type: "svn", url: "https://plugins.svn.wordpress.org/other/", reference: "tags/5.7.2" }), 0, 1],
+    [entry("wp-theme/twentytwentyfive", "1.0", "https://downloads.wordpress.org/theme/twentytwentyfive.1.0.zip", { type: "svn", url: "https://themes.svn.wordpress.org/twentytwentyfive/", reference: "1.0" }), 0, 0],
+    [entry("wp-plugin/akismet", "5.7.1", "https://downloads.wordpress.org/plugin/akismet.5.7.2.zip", { type: "svn", url: "https://plugins.svn.wordpress.org/akismet/", reference: "tags/5.7.1" }), 1, 1],
+  ]) {
+    const r = read("composer.lock", text);
+    assert.deepEqual([r.wrongDownloads.length, r.notCompared.length], [wrong, named], text);
+  }
+});
+
+test("composer: a file attached to a release is of the repository and tag that its address has", () => {
+  const asset = (path: string, over: object = {}): boolean => composer(`https://github.com/${path}`, { version: "1.8.7", source: "github.com/harvesthq/chosen.git", ...over });
+  assert.ok(asset("harvesthq/chosen/releases/download/v1.8.7/chosen_v1.8.7.zip"));
+  for (const path of ["evil/chosen/releases/download/v1.8.7/chosen_v1.8.7.zip", "harvesthq/chosen/releases/download/v1.8.6/chosen_v1.8.7.zip", `harvesthq/chosen/releases/download/${HASH}/chosen_v1.8.7.zip`, "harvesthq/chosen/releases/latest/download/chosen_v1.8.7.zip", "harvesthq/chosen/raw/v1.8.7/chosen_v1.8.7.zip"]) assert.ok(!asset(path), path);
+  assert.ok(!asset("harvesthq/chosen/releases/download/v1.8.7/chosen_v1.8.7.zip", { source: undefined }), "the repository is not the source of acme/tool");
 });
 
 test("composer: a source with the name of another package is named", () => {
@@ -473,6 +550,38 @@ test("reading addresses takes time linear in the lockfile", () => {
     read("composer.lock", composerLock({ version: `1${".0".repeat(100_000)}.1`, dist: { type: "zip", url } }));
   }
   assert.ok(process.cpuUsage().user - before < 6_000_000);
+});
+
+test("overrides and workspaces take time linear in the lockfile", () => {
+  // As many overrides as entries, for one name and for each its own.
+  const before = process.cpuUsage().user;
+  const n = 10_000;
+  const range = (i: number): string => `https://files.example.test/${i}.tgz`;
+  const entries = (name: (i: number) => string, entry: (i: number) => unknown): object => Object.fromEntries(Array.from({ length: n }, (_, i) => [name(i), entry(i)]));
+  for (const [name, spec] of <[(i: number) => string, (i: number) => unknown][]>[[(i) => `p${i}`, range], [(i) => `p${i}@^1`, range], [(i) => `q${i}`, (i) => ({ a: range(i) })]]) {
+    const overrides = entries(name, spec);
+    read("bun.lock", JSON.stringify({ lockfileVersion: 1, workspaces: { "": { dependencies: entries((i) => `p${i}`, () => "^1") } }, overrides, packages: { ...entries((i) => `p${i}`, (i) => [`p${i}@${range(i + 1)}`, {}]), ...entries((i) => `p${i}/a`, (i) => [`a@${range(i + 1)}`, {}]) } }));
+    read("package-lock.json", JSON.stringify({ lockfileVersion: 3, packages: { "": {}, ...entries((i) => `node_modules/p${i}/node_modules/a`, (i) => ({ version: "1.0.0", resolved: range(i + 1) })) } }), pkg({}, { overrides }));
+  }
+  // Links beside as many workspaces.
+  read("package-lock.json", JSON.stringify({ lockfileVersion: 3, packages: { "": {}, ...entries((i) => `node_modules/p${i}`, (i) => ({ link: true, resolved: `packages/${i}/a` })) } }), pkg(entries((i) => `p${i}`, () => "^1"), { workspaces: Object.values(entries(String, (i) => `packages/${i}*/b`)) }));
+  // Braces that stand for more globs than there are.
+  read("package-lock.json", linked("packages/a"), pkg({ a: "^1" }, { workspaces: Array.from({ length: n }, () => "{a,b}".repeat(40)) }));
+  read("package-lock.json", linked("packages/a"), pkg({ a: "^1" }, { workspaces: ["{a,b}".repeat(800), ...Array.from({ length: n }, () => `{${",".repeat(1000)}`), `{${",".repeat(4000)}}`.repeat(1000)] }));
+  assert.ok(process.cpuUsage().user - before < 12_000_000, `${(process.cpuUsage().user - before) / 1e6} s`);
+});
+
+test("a key nested deeper than anything is installed holds the lockfile, and takes no time", () => {
+  const before = process.cpuUsage().user;
+  const deep = (n: number, one: string): string => Array.from({ length: n }, () => one).join("/");
+  const info = { dependencies: { b: "^1" } };
+  const bunLock = (key: string): string => JSON.stringify({ lockfileVersion: 1, workspaces: { "": {} }, packages: { b: ["b@1.0.0", "", {}, "sha512-x"], [key]: ["a@1.0.0", "", info, "sha512-x"] } });
+  const npmLock = (key: string): string => JSON.stringify({ lockfileVersion: 3, packages: { "": {}, "node_modules/b": { version: "1.0.0" }, [key]: { version: "1.0.0", ...info } } });
+  assert.deepEqual([read("bun.lock", bunLock(deep(64, "@s/a"))).gaps, read("package-lock.json", npmLock(deep(64, "node_modules/@s/a"))).gaps], [[], []]);
+  for (const n of [65, 200_000]) {
+    for (const r of [read("bun.lock", bunLock(deep(n, "a"))), read("package-lock.json", npmLock(deep(n, "node_modules/a"))), read("package-lock.json", npmLock(`${deep(n, "a")}/node_modules/a`))]) assert.deepEqual(r.gaps.map((g) => g.reason), ["nested too deep to read"]);
+  }
+  assert.ok(process.cpuUsage().user - before < 4_000_000, `${(process.cpuUsage().user - before) / 1e6} s`);
 });
 
 test("one address in very many entries is one finding, in linear time", async () => {

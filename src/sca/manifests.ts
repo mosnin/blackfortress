@@ -8,10 +8,9 @@
 // declarations are recognized.
 
 import type { PackageRef, SourceFile, UnreadFile, WithheldFile } from "../model.js";
-import { compileGlob } from "../glob.js";
 import { isManifestName } from "../manifestnames.js";
 import { isExamplePath, isTestPath } from "../rules/paths.js";
-import { isRequirementsPath, normalizePyPIName } from "./lockfiles.js";
+import { isRequirementsPath, matchesAny, normalizePyPIName, workspaceMember } from "./lockfiles.js";
 import { isTable, parseToml, type TomlTable, type TomlValue } from "./toml.js";
 import { isMap, parseYaml } from "./yaml.js";
 
@@ -168,7 +167,7 @@ function workspaceOf(lockName: string, text: string, rootPackageJson: string | u
         for (const m of text.matchAll(/^ {2}resolution: "[^"\n]*@workspace:([^"\n]+)"/gm)) dirs.add(m[1]!);
         break;
       }
-      return workspaceGlobs(rootPackageJson);
+      return workspaceMember(json(rootPackageJson ?? ""));
     case "uv.lock":
       for (const m of text.matchAll(/^source = \{ (?:editable|virtual|directory) = "([^"\n]+)" \}/gm)) dirs.add(m[1]!);
       break;
@@ -182,12 +181,6 @@ function workspaceOf(lockName: string, text: string, rootPackageJson: string | u
   return (dir) => dirs.has(dir);
 }
 
-/** yarn 1 lockfiles do not name workspace members; package.json does, with globs. */
-function workspaceGlobs(packageJson: string | undefined): (dir: string) => boolean {
-  const ws = packageJson === undefined ? undefined : json(packageJson)?.["workspaces"];
-  return matchesAny(Array.isArray(ws) ? ws : isObj(ws) && Array.isArray(ws["packages"]) ? ws["packages"] : []);
-}
-
 /** The members of the workspace a project's own files describe, for lockfiles that cannot be read. */
 function describedWorkspace(family: Family, beside: (name: string) => string | undefined): (dir: string) => boolean {
   const table = (t: TomlValue | undefined, ...keys: string[]): TomlValue | undefined => keys.reduce<TomlValue | undefined>((v, k) => (isTable(v) ? v[k] : undefined), t);
@@ -195,7 +188,7 @@ function describedWorkspace(family: Family, beside: (name: string) => string | u
   if (family === "cargo") return matchesAny(list(table(toml(beside("Cargo.toml") ?? "") ?? undefined, "workspace", "members")));
   if (family === "python") return matchesAny(list(table(toml(beside("pyproject.toml") ?? "") ?? undefined, "tool", "uv", "workspace", "members")));
   if (family !== "js") return () => false;
-  const packageJson = workspaceGlobs(beside("package.json"));
+  const packageJson = workspaceMember(json(beside("package.json") ?? ""));
   let pnpm: (dir: string) => boolean = () => false;
   try {
     const y = parseYaml(beside("pnpm-workspace.yaml") ?? "");
@@ -204,13 +197,6 @@ function describedWorkspace(family: Family, beside: (name: string) => string | u
     // Members that cannot be read are not covered.
   }
   return (dir) => packageJson(dir) || pnpm(dir);
-}
-
-function matchesAny(globs: readonly unknown[]): (dir: string) => boolean {
-  const rules = globs
-    .filter((g): g is string => typeof g === "string")
-    .map((g) => ({ negate: g.startsWith("!"), glob: compileGlob(g.replace(/^!/, "").replace(/^\.\//, "").replace(/\/+$/, "")) }));
-  return (dir) => rules.some((r) => !r.negate && r.glob.test(dir)) && !rules.some((r) => r.negate && r.glob.test(dir));
 }
 
 // ---------- what a manifest declares ----------

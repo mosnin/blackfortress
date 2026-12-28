@@ -19,7 +19,8 @@
 import type { Ecosystem, PackageRef, SourceFile, UncomparedPackage, UnreadFile } from "../model.js";
 import { isMap, parseYaml, str, type YamlMap, type YamlValue } from "./yaml.js";
 import { isTable, parseToml, type TomlTable, type TomlValue } from "./toml.js";
-import { archivedRepository, bareVersion, composerDownload, isPythonArchive, MAX_ADDRESS, MAX_FILE_NAME, normalizePyPIName, npmDownload, plainRepository, PUBLIC_REGISTRY, pypiDownload, pypiFile, type Release } from "./download.js";
+import { archivedRepository, bareVersion, composerDownload, isOwnRepository, isPythonArchive, MAX_ADDRESS, MAX_FILE_NAME, normalizePyPIName, npmDownload, plainRepository, PUBLIC_REGISTRY, pypiDownload, pypiFile, type Release } from "./download.js";
+import { compileGlob, MAX_GLOB_LENGTH } from "../glob.js";
 import { posix } from "node:path";
 import { compareSemver, parsePep440, parseSemver } from "./version.js";
 
@@ -494,16 +495,35 @@ function localPath(ref: string, dir: string): string {
   return ABSOLUTE.test(ref) ? posix.basename(path) : posix.normalize(posix.join(dir, path));
 }
 
+/**
+ * What `spec`, as somebody wrote it in `dir`, leads to. It asks for an address
+ * when the two have one of these in common, so that a set of them stands for
+ * any number of specifiers.
+ */
+function targetsAsked(spec: string, dir = ""): string[] {
+  if (isRegistryRef(spec)) return [];
+  if (!LOCAL_REF.test(spec)) return [`=${spec.split("#")[0]}`, ...repositoryTarget(spec)];
+  const path = localPath(spec, dir);
+  return [`=${spec.split("#")[0]}`, `path:${path}`, ...(ABSOLUTE.test(spec) ? [`base:${path}`] : [])];
+}
+
+/** The same for an address in a lockfile. */
+function targetsOf(address: string): string[] {
+  if (address.length > MAX_ADDRESS) return [];
+  if (!LOCAL_REF.test(address)) return [`=${address.split("#")[0]}`, ...repositoryTarget(address)];
+  const path = localPath(address, "");
+  return [`=${address.split("#")[0]}`, `path:${path}`, `base:${posix.basename(path)}`];
+}
+
+function repositoryTarget(ref: string): string[] {
+  const repo = repositoryOf(ref);
+  return repo === null ? [] : [`repository:${repo}`];
+}
+
 /** Whether `spec`, as somebody wrote it in `dir`, asks for what `address` in a lockfile leads to. */
 function asksFor(spec: string, address: string, dir = ""): boolean {
-  if (isRegistryRef(spec) || address.length > MAX_ADDRESS) return false;
-  if (spec.split("#")[0] === address.split("#")[0]) return true;
-  if (LOCAL_REF.test(spec) && LOCAL_REF.test(address)) {
-    const [want, got] = [localPath(spec, dir), localPath(address, "")];
-    return want === got || (ABSOLUTE.test(spec) && want === posix.basename(got));
-  }
-  const repo = repositoryOf(spec);
-  return repo !== null && repo === repositoryOf(address);
+  const targets = targetsAsked(spec, dir);
+  return targets.length > 0 && targetsOf(address).some((target) => targets.includes(target));
 }
 
 /** The first address in a list or an object, which stands for all of it. */
@@ -587,6 +607,34 @@ function splitAt(spec: string): { name: string; ref: string } | null {
   return { name: spec.slice(0, at), ref: spec.slice(at + 1) };
 }
 
+/** Which folders the "workspaces" of a package.json take in. yarn 1 lockfiles do not name them. */
+export function workspaceMember(packageJson: unknown): (dir: string) => boolean {
+  const ws = isObj(packageJson) ? packageJson["workspaces"] : undefined;
+  return matchesAny(Array.isArray(ws) ? ws : isObj(ws) && Array.isArray(ws["packages"]) ? ws["packages"] : []);
+}
+
+/** Steps that comparing folders with globs may take: a few seconds. A folder after that counts as no member. */
+const MAX_GLOB_STEPS = 5e8;
+
+/** More globs than a project has. */
+const MAX_GLOBS = 10_000;
+
+/** "packages/{app,lib}" as "packages/app" and "packages/lib", one pair of braces at a time. */
+function withoutBraces(globs: readonly string[]): readonly string[] {
+  const next = globs.flatMap((g) => {
+    const at = g.length > MAX_GLOB_LENGTH ? undefined : [...g.matchAll(/\{([^{}]*)\}/g)].find((m) => m[1]!.includes(","));
+    return at === undefined ? [g] : at[1]!.split(",", MAX_GLOBS).map((part) => g.slice(0, at.index) + part + g.slice(at.index + at[0].length));
+  });
+  return next.length === globs.length || next.length > MAX_GLOBS ? globs : withoutBraces(next);
+}
+
+export function matchesAny(globs: readonly unknown[]): (dir: string) => boolean {
+  const rules = withoutBraces(globs.filter((g): g is string => typeof g === "string")).map((g) => ({ negate: g.startsWith("!"), glob: compileGlob(g.replace(/^!/, "").replace(/^\.\//, "").replace(/\/+$/, "")), size: g.length }));
+  const size = rules.reduce((n, r) => n + r.size, 0);
+  let steps = 0;
+  return (dir) => (steps += size * dir.length) <= MAX_GLOB_STEPS && rules.some((r) => !r.negate && r.glob.test(dir)) && !rules.some((r) => r.negate && r.glob.test(dir));
+}
+
 const DIRECT_SECTIONS = ["dependencies", "devDependencies", "optionalDependencies", "peerDependencies"];
 
 /** A JSON manifest beside the lockfile or in a folder of its project, when it is there and can be read. */
@@ -610,31 +658,52 @@ function depsOf(j: Json | undefined, sections: readonly string[] = DIRECT_SECTIO
   return m;
 }
 
-function packageJsonDeps(sibling: SiblingReader, sections: readonly string[] = DIRECT_SECTIONS): Map<string, string> | undefined {
-  const j = manifestAt(sibling, "package.json");
-  return j && depsOf(j, sections);
-}
+/** For each package, everything the "overrides" of a package.json put in its place, at any depth: {"a": {"b@1": "npm:c@2"}} replaces b. */
+type Overrides = ReadonlyMap<string, ReadonlySet<string>>;
 
-/** What the "overrides" of a package.json put in place of packages, at any depth: {"a": {"b@1": "npm:c@2"}} replaces b. */
-function overridesOf(j: JsonObj | undefined): { name: string; spec: string }[] {
-  const out: { name: string; spec: string }[] = [];
+function overridesOf(j: JsonObj | undefined): Overrides {
+  const out = new Map<string, Set<string>>();
   const direct = depsOf(j);
   const visit = (o: Json | undefined, parent: string, depth: number): void => {
-    if (!isObj(o) || depth > 64) return;
+    if (!isObj(o) || depth > MAX_DEPTH) return;
     for (const [key, v] of Object.entries(o)) {
       const name = key === "." ? parent : (splitAt(key)?.name ?? key);
+      if (typeof v !== "string") {
+        visit(v, name, depth + 1);
+        continue;
+      }
       // "$name" stands for what the project itself asks for.
-      if (typeof v === "string") out.push({ name, spec: v.startsWith("$") ? (direct.get(v.slice(1)) ?? v) : v });
-      else visit(v, name, depth + 1);
+      const spec = v.startsWith("$") ? (direct.get(v.slice(1)) ?? v) : v;
+      const real = aliased(spec);
+      const found = out.get(name) ?? new Set();
+      out.set(name, found);
+      for (const target of real === undefined ? targetsAsked(spec) : [`npm:${real}`]) found.add(target);
     }
   };
   visit(j?.["overrides"], "", 0);
   return out;
 }
 
-/** Whether an override puts `name` in place, by an address that leads to `real` or by its name. */
-function overridden(overrides: readonly { name: string; spec: string }[], name: string, real: string): boolean {
-  return overrides.some((o) => o.name === name && (aliased(o.spec) === real || asksFor(o.spec, real)));
+/** Whether an override puts `real` in the place of `name`: a package by its name, or what an address leads to. */
+function overridden(overrides: Overrides, name: string, real: string): boolean {
+  const found = overrides.get(name);
+  return found !== undefined && [`npm:${real}`, ...targetsOf(real)].some((target) => found.has(target));
+}
+
+/** How deep packages can stand in one another. No package manager gets near it. */
+const MAX_DEPTH = 64;
+
+/** Whether a key is not read because it is nested too deep. Whoever looks around an entry takes a step for each folder it is in. */
+export function nestedTooDeep(key: string): boolean {
+  return splitNpmNames(key.replaceAll("node_modules/", "")).length > MAX_DEPTH;
+}
+
+/** `pkgs` without what is nested too deep, which holds the scan. */
+function withoutDeep(c: Collector, pkgs: JsonObj): JsonObj {
+  const kept = Object.entries(pkgs).filter(([key]) => !nestedTooDeep(key));
+  if (kept.length === Object.keys(pkgs).length) return pkgs;
+  c.gap("nested too deep to read");
+  return Object.fromEntries(kept);
 }
 
 const NON_REGISTRY_REF = /^(file:|link:|portal:|workspace:|git\+|git:|github:|gitlab:|bitbucket:|https?:|ssh:|exec:)/;
@@ -710,13 +779,13 @@ function parseNpmLock(path: string, text: string, sibling: SiblingReader): Parse
   const j = parseJson(text);
   if (!isObj(j)) throw new Error("expected a JSON object");
   const c = new Collector("npm", path);
-  const pkgs = j["packages"];
+  const pkgs = isObj(j["packages"]) ? withoutDeep(c, j["packages"]) : undefined;
   const lv = j["lockfileVersion"];
   if (lv !== undefined) c.version(Number(lv), 1, 3);
-  if (!isObj(pkgs) && !isObj(j["dependencies"]) && lv !== 1) throw new Error("no packages section");
+  if (!pkgs && !isObj(j["dependencies"]) && lv !== 1) throw new Error("no packages section");
   const manifest = manifestAt(sibling, "package.json");
   const overrides = overridesOf(manifest);
-  if (isObj(pkgs)) {
+  if (pkgs) {
     if (!isObj(pkgs[""])) c.gap("incomplete: no entry for the project itself");
     c.missing(npmMissing(pkgs, (dir) => sibling(`${dir}/package.json`) !== undefined));
     // Direct dependencies per install prefix: "" for the root, "packages/a/"
@@ -739,14 +808,21 @@ function parseNpmLock(path: string, text: string, sibling: SiblingReader): Parse
       const own = all.filter((a) => a.own);
       return own.length > 0 ? own : all;
     };
+    const isMember = workspaceMember(manifest ?? pkgs[""]);
     for (const [key, e] of Object.entries(pkgs)) {
       if (key === "" || !isObj(e)) continue;
       const nm = key.lastIndexOf("node_modules/");
+      const installName = key.slice(nm + "node_modules/".length);
       if (nm < 0 || e["link"] === true) {
         c.skip();
+        const folder = nm < 0 ? undefined : addressIn(e["resolved"]);
+        const specs = askers(key).map((a) => a.spec);
+        // npm links the members of a workspace for a range too.
+        if (folder !== undefined && specs.length > 0 && specs.every(isRegistryRef) && !isMember(folder) && !overridden(overrides, installName, `file:${folder}`)) {
+          c.misdirected({ name: installName, version: specs[0]! }, folder, { direct: directByPrefix.get(key.slice(0, nm))?.has(installName) });
+        }
         continue;
       }
-      const installName = key.slice(nm + "node_modules/".length);
       const name = jstr(e["name"]) || installName;
       const version = jstr(e["version"]);
       const resolved = addressIn(e["resolved"]);
@@ -779,11 +855,11 @@ function parseNpmLock(path: string, text: string, sibling: SiblingReader): Parse
     }
   }
   // Nested "dependencies": all there is in lockfile version 1, and what npm 6 installs from whatever else the file holds.
-  const twin = isObj(pkgs);
+  const twin = pkgs !== undefined;
   const pj = manifest && depsOf(manifest);
   const walk = (deps: Json | undefined, parents: string[], prefix: string, depth: number): void => {
     if (!isObj(deps)) return;
-    if (depth > 64) return c.gap("nested too deep to read");
+    if (depth > MAX_DEPTH) return c.gap("nested too deep to read");
     for (const [installName, e] of Object.entries(deps)) {
       if (!isObj(e)) continue;
       const key = `${prefix}node_modules/${installName}`;
@@ -811,7 +887,10 @@ function parseNpmLock(path: string, text: string, sibling: SiblingReader): Parse
         if (!/[:/]/.test(version) && e["optional"] !== true) c.unreadable++;
         // The other half of the file states a release of the registry.
         else if (stated && isSemverVersion(stated.version) && (at === undefined || npmDownload(at, stated))) c.misdirected(stated, version);
-        else if (!twin) c.skip(name, version);
+        else if (!twin) {
+          c.skip(name, version);
+          if (spec !== undefined && isRegistryRef(spec) && !overridden(overrides, installName, version)) c.misdirected({ name: installName, version: spec }, version, { direct: true });
+        }
       } else if (resolved !== undefined && !npmDownload(resolved, { name, version }) && !registryTarball(resolved) && ((spec !== undefined && asksFor(spec, resolved)) || overridden(overrides, installName, resolved) || (manifest === undefined && NOT_WEB.test(resolved)))) {
         c.unresolved += twin ? 0 : 1;
         c.uncompared(name, shownAddress(resolved));
@@ -1286,7 +1365,7 @@ function parseBunLock(path: string, text: string): ParseOutput {
   if (repeated.length > 0) c.gap(`it has the section ${oneLine(repeated[0]!)} more than once`);
   const direct = new Set<string>();
   const wanted = new Set<string>();
-  const pkgs = isObj(j["packages"]) ? j["packages"] : {};
+  const pkgs = isObj(j["packages"]) ? withoutDeep(c, j["packages"]) : {};
   /** For each entry, the specifiers of those that ask for it. */
   const asks = new Map<string, string[]>();
   const ask = (name: string, key: string, spec: string): void => {
@@ -1312,9 +1391,11 @@ function parseBunLock(path: string, text: string): ParseOutput {
     // bun looks for a dependency below the package first, then below each package around it.
     const around = splitNpmNames(key);
     for (const [d, spec] of Array.isArray(e) && jstr(e[0]) !== undefined ? depsOf(info, ["dependencies"]) : []) {
-      const at = [...around.keys(), around.length].reverse().map((i) => [...around.slice(0, i), d].join("/")).find((k) => pkgs[k] !== undefined);
-      if (at === undefined) lost.push(d);
-      else ask(d, at, spec);
+      let size = around.length;
+      const at = (): string => [...around.slice(0, size), d].join("/");
+      while (size > 0 && pkgs[at()] === undefined) size--;
+      if (pkgs[at()] === undefined) lost.push(d);
+      else ask(d, at(), spec);
     }
   }
   const overrides = overridesOf(j);
@@ -1951,14 +2032,6 @@ function parseGemfileLock(path: string, text: string, sibling: SiblingReader): P
 function sourceUrl(p: { [key: string]: Json }): string | undefined {
   const at = [p["source"], p["dist"]].find(isObj);
   return at && addressIn(at["url"]);
-}
-
-/** Whether a repository has the name of the package, or is where the vendor `drupal` and wpackagist.org keep theirs. */
-function isOwnRepository(repository: string | null, name: string): boolean {
-  const [vendor, base] = name.split("/");
-  if (vendor === "drupal" && repository === `git.drupalcode.org/project/${base}`) return true;
-  if (vendor?.startsWith("wpackagist-") && repository === `${vendor.slice(11)}s.svn.wordpress.org/${base}`) return true;
-  return repository !== null && repository.endsWith(`/${name}`);
 }
 
 /** The addresses of the mirrors composer asks before the address itself. It reads a list and an object alike. */

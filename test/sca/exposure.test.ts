@@ -57,6 +57,12 @@ test("npm: a dependency the lockfile does not list turns dev claims into unknown
   assert.deepEqual(scopes("npm", npm(whole)), { "a@1.0.0": "runtime", "d@1.0.0": "dev", "stray@1.0.0": "unknown" }, "optional and peer dependencies may be absent");
 });
 
+test("npm: a key nested deeper than is read gives no answer, and takes no time", () => {
+  const before = process.cpuUsage().user;
+  for (const n of [65, 200_000]) assert.equal(lockfileExposure("npm", npm({ "": {}, [Array.from({ length: n }, () => "node_modules/a").join("/")]: { version: "1.0.0", dependencies: { x: "1" } } })), null);
+  assert.ok(process.cpuUsage().user - before < 4_000_000);
+});
+
 test("npm: a package used both ways is runtime, and other formats give no answer", () => {
   const p = { "": { dependencies: { a: "1" }, devDependencies: { d: "1" } }, "node_modules/a": { version: "1.0.0", peerDependencies: { x: "1" } }, "node_modules/d": { version: "1.0.0", dependencies: { x: "1" } }, "node_modules/x": { version: "1.0.0" } };
   assert.equal(scopes("npm", npm(p, 2))["x@1.0.0"], "runtime");

@@ -172,6 +172,11 @@ function repositoryArchive(at: Address): { repo: string; ref: string } | null {
   return null;
 }
 
+/** The repository and the tag of a file somebody attached to a release at GitHub. */
+function releaseAsset({ host, segments: s }: Address): { repo: string; ref: string } | null {
+  return host === "github.com" && s.length === 6 && s[2] === "releases" && s[3] === "download" ? { repo: `${host}/${s[0]}/${s[1]}`, ref: s[4]! } : null;
+}
+
 /** Hosts where anyone can put any path, so that only the forms above say whose archive it is. */
 const GIT_HOSTS = /^(?:[\w-]+\.)*(?:github\.com|githubusercontent\.com|bitbucket\.org|codeberg\.org)$/;
 
@@ -203,18 +208,19 @@ export function composerDownload(e: ComposerEntry): boolean {
   const [vendor, base] = e.name.toLowerCase().split("/");
   if (!vendor || !base || e.url.length > MAX_ADDRESS || [e.name, e.version, e.reference ?? ""].some((x) => x.length > MAX_FILE_NAME)) return false;
   // composer fills these in itself when it downloads.
-  const url = e.url.replace(/%(package|prettyVersion|version|reference)%/g, (_, k: string) => (k === "package" ? e.name : k === "reference" ? (e.reference ?? "") : e.version));
+  const url = e.url.replace(/%(package|prettyVersion|version|reference|type)%/g, (_, k: string) => (k === "package" ? e.name : k === "reference" ? (e.reference ?? "") : k === "type" ? "zip" : e.version));
   // asset-packagist.org: "scope--name" is @scope/name at npm.
   if (vendor === "npm-asset" && npmDownload(url, { name: base.includes("--") ? `@${base.replace("--", "/")}` : base, version: e.version })) return true;
   const at = readAddress(url);
   if (at === null) return false;
   const reference = e.reference || e.sourceReference;
-  const archive = repositoryArchive(at);
+  const asset = releaseAsset(at);
+  const archive = asset ?? repositoryArchive(at);
   if (archive !== null) {
     const bare = (v: string): string => v.replace(/^v/i, "").toLowerCase();
     const known = e.source === undefined ? `${archive.repo.split("/")[0]}/${e.name}` : plainRepository(e.source);
     // Anything but a commit can be the tag of another version.
-    const oneCommit = COMMIT.test(archive.ref) && archive.ref === reference && (e.sourceReference === undefined || e.sourceReference === reference);
+    const oneCommit = asset === null && COMMIT.test(archive.ref) && archive.ref === reference && (e.sourceReference === undefined || e.sourceReference === reference);
     return known.toLowerCase() === archive.repo.toLowerCase() && (oneCommit || bare(archive.ref) === bare(e.version));
   }
   // GitLab has a package registry under /api, and what people put there everywhere else.
@@ -225,13 +231,37 @@ export function composerDownload(e: ComposerEntry): boolean {
   if (at.host === "connect.advancedcustomfields.com") return base === "advanced-custom-fields-pro" && at.query.get("p") === "pro" && ofVersion.test(at.query.get("t") ?? "");
   // translation/core/6.1/en_GB.zip, translation/plugin/NAME/1.0/en_GB.zip
   const translation = at.host === "downloads.wordpress.org" ? /^\/translation\/(?:\w+\/)?([\w.-]+)\/([\w.-]+)\/(\w+)\.zip\/$/.exec(path) : null;
-  if (translation !== null) return base === `${translation[1]}-${translation[3]}` && ofVersion.test(translation[2]!);
-  const single = (at.host === "ftp.drupal.org" && vendor === "drupal") || (at.host === "downloads.wordpress.org" && vendor.startsWith("wpackagist-"));
-  const from = single ? 0 : indexOfWord(path, vendor, 0);
+  if (translation !== null) return (base === `${translation[1]}-${translation[3]}` || (translation[1] === "core" && base === translation[3])) && ofVersion.test(translation[2]!);
+  const core = WORDPRESS_CORE.exec(e.name.toLowerCase());
+  if (core !== null && /^downloads\.(?:wordpress|w)\.org$/.test(at.host)) {
+    const release = /^\/release\/wordpress-(.*?)(?:-(no-content|new-bundled))?\.zip\/$/.exec(path);
+    return release !== null && ofVersion.test(release[1]!) && (core[1] === undefined || core[1] === (release[2] ?? "full"));
+  }
+  // The file has the name of the project in front, and of nothing else.
+  const kind = wordPressKind(vendor);
+  const file = at.host === "ftp.drupal.org" && vendor === "drupal" ? `/files/projects/${base}-` : at.host === "downloads.wordpress.org" && kind !== undefined ? `/${kind}/${base}.` : undefined;
+  if (file !== undefined) return path.startsWith(file) && ofVersion.test(path.slice(file.length - 1));
+  const from = indexOfWord(path, vendor, 0);
   const named = from < 0 ? -1 : indexOfWord(path, base, from);
   if (named < 0) return false;
   const after = path.slice(named);
   return ofVersion.test(after) || (reference !== undefined && COMMIT.test(reference) && indexOfWord(after, reference.toLowerCase(), 0) >= 0);
+}
+
+/** Packages that are WordPress itself, and which of its archives they are when the name says it. */
+const WORDPRESS_CORE = /^(?=.*wordpress)[\w.-]+\/(?:wordpress)?-?(full|no-content|new-bundled)?$/;
+
+/** What wpackagist.org and wp-packages.org give out below a vendor: a "plugin" or a "theme" of wordpress.org. */
+const wordPressKind = (vendor: string): string | undefined => /^(?:wpackagist|wp)-(plugin|theme)$/.exec(vendor)?.[1];
+
+/** Whether a repository has the name of the package, or is where Drupal, WordPress and its plugins and themes are kept. */
+export function isOwnRepository(repository: string | null, name: string): boolean {
+  const [vendor = "", base] = name.split("/");
+  const kind = wordPressKind(vendor);
+  if (vendor === "drupal" && repository === `git.drupalcode.org/project/${base}`) return true;
+  if (kind !== undefined && repository === `${kind}s.svn.wordpress.org/${base}`) return true;
+  if (WORDPRESS_CORE.test(name) && repository === "github.com/wordpress/wordpress") return true;
+  return repository !== null && repository.endsWith(`/${name}`);
 }
 
 const COMMIT = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/i;

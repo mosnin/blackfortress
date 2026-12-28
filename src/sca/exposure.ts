@@ -12,7 +12,7 @@
 
 import { compileGlob } from "../glob.js";
 import { affectedVersions, type Exposure, type Finding, type SourceFile } from "../model.js";
-import { lockfileKind, parseLockfile, parsePnpmKey, yamlDocuments } from "./lockfiles.js";
+import { lockfileKind, nestedTooDeep, parseLockfile, parsePnpmKey, yamlDocuments } from "./lockfiles.js";
 import { isMap, parseYaml, str, type YamlValue } from "./yaml.js";
 
 type Obj = Record<string, unknown>;
@@ -54,7 +54,7 @@ function npmGraph(text: string): Graph | null {
   if (!isObj(j)) return null;
   const pkgs = j["packages"];
   const version = Number(j["lockfileVersion"]);
-  if (!isObj(pkgs) || !isObj(own(pkgs, "")) || (version !== 2 && version !== 3)) return null;
+  if (!isObj(pkgs) || !isObj(own(pkgs, "")) || (version !== 2 && version !== 3) || Object.keys(pkgs).some(nestedTooDeep)) return null;
   const g = newGraph();
   /** Node resolution inside the lockfile; a link leads to the directory it stands for. */
   const resolve = (from: string, name: string): string | undefined => {
