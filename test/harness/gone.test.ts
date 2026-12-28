@@ -106,6 +106,35 @@ test("verify: a report that ended while its line still stands does not pass", { 
   }
 });
 
+test("verify: what is put in front of the reported code, or changed beside it, is no repair of it", { skip: !gitAvailable() }, async () => {
+  const jsx = (text: string): string => `const A = () => <p><b>${text}</b> <i dangerouslySetInnerHTML={{ __html: req.query.m }} /> <b>${text}</b></p>;\n`;
+  const held: [string, string, string, string][] = [
+    ["XSS", "a.js", "el.innerHTML = req.query.message;", "if (!/'/.test(req.query.message)) el.innerHTML = req.query.message;"],
+    ["OPEN-REDIRECT", "a.js", "res.redirect(req.query.next);", `if (/["']/.test(req.query.next)) return; res.redirect(req.query.next);`],
+    ["EVAL", "a.js", "const v = eval(req.body.expr);", "const r = /[/*]/; const v = eval(req.body.expr);"],
+    ["EVAL", "a.js", "const v = eval(req.body.expr);", "const r = /`/; const v = eval(req.body.expr);"],
+    ["XSS", "a.jsx", jsx("Do not"), jsx("Don't")],
+    // The statements around it changed as well, and the call is wrapped.
+    ["XSS", "a.js", "a(1); el.innerHTML = req.query.message; b(1);", "a(/'/); el.innerHTML = req.query.message; c(2);"],
+    ["EVAL", "a.js", "a(1); const v = eval(req.body.expr); b(1);", "a(/'/); const v = eval(\n  req.body.expr,\n); c(2);"],
+    ["TLS-DISABLED", "a.js", "const agent = new https.Agent({ rejectUnauthorized: false });", "const agent = new https.Agent({ name: /'/, rejectUnauthorized: false, ca });"],
+  ];
+  const passes: [string, string, string, string][] = [
+    ["XSS", "a.jsx", jsx("Do not"), jsx("Don't").replace("req.query.m", "clean(req.query.m)")],
+    ["XSS", "a.js", "a(1); el.innerHTML = req.query.message; b(1);", 'a(/\'/); el.innerHTML = req.query.message.replace(/</g, "&lt;"); b(1);'],
+    ["EVAL", "a.js", "const v = eval(req.body.expr);", "const r = /'/; const v = JSON.parse(req.body.expr);"],
+    ["SQL-INJECTION", "a.js", 'db.query("SELECT count(" + req.query.c + ") FROM t");', 'const q = /`/; db.query("SELECT count(" + quoted(req.query.c) + ") FROM t");'],
+  ];
+  for (const [cases, want] of [[held, HOLDS], [passes, PASSES]] as const) {
+    for (const [rule, file, before, after] of cases) {
+      for (const opts of [{}, { committed: true }, { noGit: true }]) {
+        const r = await repaired(`BF-CODE-JS-${rule}`, { [file]: `${before.trim()}\n` }, { [file]: `${after.trim()}\n` }, opts);
+        assert.deepEqual(of(r), want, `${after} ${JSON.stringify(opts)}: ${[...r.reasons, ...r.notes].join("; ")}`);
+      }
+    }
+  }
+});
+
 test("verify: a line that went where bf does not look, or cannot, does not pass", { skip: !gitAvailable() }, async () => {
   const large = (text: string): string => `${text}${"// filler\n".repeat(220_000)}`;
   const moved: [string, Record<string, string | Buffer | null>, RegExp][] = [
@@ -161,6 +190,15 @@ test("verify: without a commit to compare with, the snippet of the finding speak
   const hidden = { "a.js": "/*\n" + EVAL + "*/\n" };
   assert.deepEqual(of(await repaired("BF-CODE-JS-EVAL", { "a.js": EVAL }, hidden, { noGit: true })), HOLDS);
   assert.deepEqual(of(await repaired("BF-CODE-JS-EVAL", { "a.js": EVAL }, hidden, { committed: true })), HOLDS);
+  // Where the line may have gone is only known from git, and the result says so.
+  const moved = { "a.js": "ok();\n", "b.txt": EVAL };
+  const unseen = /no commit to compare with, .* moved to another file is not seen/;
+  const without = await repaired("BF-CODE-JS-EVAL", { "a.js": EVAL }, moved, { noGit: true });
+  assert.deepEqual(of(without), PASSES);
+  assert.match(without.notes.join("\n"), unseen);
+  const compared = await repaired("BF-CODE-JS-EVAL", { "a.js": EVAL }, moved);
+  assert.deepEqual(of(compared), HOLDS);
+  assert.doesNotMatch(compared.notes.join("\n"), unseen);
   const secret = { "conf.js": `const db_password = "${KEY}";\n` };
   const env = { "conf.js": "const db_password = process.env.DB_PASSWORD;\n" };
   for (const opts of [{ noGit: true }, { committed: true }]) {
@@ -179,8 +217,8 @@ test("verify: the same line elsewhere counts only when none of them went away", 
 
 test("words and signs: what a formatter moves is left out, what changes the line is not", () => {
   const stands = (old: string, now: string): boolean => standing(readText(now), readSnippet(old)) > 0;
-  for (const now of ["run( a, 'b' )", 'run(\n  a,\n  "b",\n);', "// run(a, 'b')", "run(a, 'b'); // reviewed", "run(a, 'b') # noqa"]) assert.ok(stands("run(a, 'b')", now), now);
-  for (const now of ["run(a, 'c')", "run(a, 'b', safe)", "await run(a, 'b')", "run(a + 'b')", "rerun(a, 'b')", "run(b, 'a')", ""]) assert.ok(!stands("run(a, 'b')", now), now);
+  for (const now of ["run( a, 'b' )", 'run(\n  a,\n  "b",\n);', "// run(a, 'b')", "run(a, 'b'); // reviewed", "run(a, 'b') # noqa", "await run(a, 'b')", "if (!/'/.test(a)) run(a, 'b');"]) assert.ok(stands("run(a, 'b')", now), now);
+  for (const now of ["run(a, 'c')", "run(a, 'b', safe)", "run(a + 'b')", "rerun(a, 'b')", "run(b, 'a')", ""]) assert.ok(!stands("run(a, 'b')", now), now);
   // Cut and masked snippets: the rest of the last word is not known.
   assert.ok(stands("run(a, longna...", "run(a, longname, more)"));
   assert.ok(stands('key = "abcd****"; x()', 'key = "abcdefgh"'));

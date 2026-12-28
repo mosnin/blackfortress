@@ -1,6 +1,6 @@
 # `bf fix`: dependency remediation
 
-`bf fix [path]` updates vulnerable npm and pnpm dependencies and proves each update with a re-scan. It makes one local branch per package, or with `--group lockfile` one per lockfile. It does not touch your checkout or index, and it sends nothing anywhere unless you pass `--open-pr`.
+`bf fix [path]` updates vulnerable npm and pnpm dependencies and checks each update with a re-scan. It makes one local branch per package, or with `--group lockfile` one per lockfile. It does not touch your checkout or index, and it sends nothing anywhere unless you pass `--open-pr`.
 
 ```
 bf fix --dry-run                 # what would change

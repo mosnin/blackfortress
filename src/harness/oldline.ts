@@ -15,7 +15,7 @@ import { join } from "node:path";
 import { checkConfigFile } from "../config/index.js";
 import { MAX_FILE_BYTES, MAX_LOCKFILE_BYTES, readTextFile } from "../discover.js";
 import type { Finding, Location } from "../model.js";
-import { places, readSnippet, readText, standing, tokensOf, withWords, wordsOf, type Old, type Text } from "../rules/words.js";
+import { places, readSnippet, readText, standing, tokensOf, withNext, wordsOf, type Old, type Text } from "../rules/words.js";
 import { assertNoSymlinkBelow, UnsafePathError } from "../safefs.js";
 import { scanCode } from "../sast/index.js";
 import { scanSecrets } from "../secrets/index.js";
@@ -35,32 +35,82 @@ const SCANNERS: Record<string, (path: string, text: string) => Finding[]> = { co
 
 const locationsOf = (f: Finding): Location[] => [...(f.location ? [f.location] : []), ...(f.otherLocations ?? [])];
 
-/** The lines of a finding as `text`, its file at the base commit, has them. `found` is what a scan of that text gives for it. */
+/** Whether a finding is about a line that can be looked for, and not only at a place where something is missing. */
+export function hasLine(f: Finding): boolean {
+  return findingPath(f) !== undefined && SCANNERS[f.kind] !== undefined && !f.location?.anchor;
+}
+
+/** The lines of a finding, and the code it is about, as `text`, its file at the base commit, has them. `found` is what a scan of that text gives for it. */
 function linesAt(text: Text, f: Finding, found: readonly Finding[]): Place[] {
   const out = new Map<string, Place>();
+  const seen = new Set<string>();
   for (const l of found.flatMap(locationsOf)) {
-    if (out.size === MAX_PLACES) break;
     const from = (l.startLine ?? 1) - 1;
+    const lines = codeLines(text.raw, from, l);
+    // The same line again and again takes one search.
+    const id = JSON.stringify([l.snippet, l.restsOn, lines]);
+    if (seen.has(id)) continue;
+    if (seen.add(id).size > MAX_PLACES) break;
     // What a configuration check quotes can be a part of its line, or span several.
-    const quoted: Old = f.kind === "config" && l.snippet !== undefined ? { ...readSnippet(l.snippet), cutBefore: false, cut: false } : { tokens: [] };
-    const old: Old = places(text, quoted).length > 0 ? quoted : codeLines(text.raw, from, l);
+    const quoted: Old = f.kind === "config" && l.snippet !== undefined ? { ...readSnippet(l.snippet), cut: false } : { tokens: [] };
+    const old: Old = places(text, quoted).length > 0 ? quoted : lines;
     const at = places(text, old).find((i) => text.line[i]! >= from);
     if (at === undefined) continue;
-    const place = [withWords(text, old, at)];
-    for (const further of l.restsOn ?? []) {
+    const rests = (l.restsOn ?? []).map((further) => {
       const line = readSnippet(further);
       const [i] = places(text, line);
-      place.push(i === undefined ? line : withWords(text, line, i));
+      return i === undefined ? line : withNext(text, line, i);
+    });
+    // What else stands on the line can change while the reported code stays.
+    for (const reported of [withNext(text, old, at), ...(f.kind === "code" ? reportedCode(text.raw, from, l) : [])]) {
+      const place = [reported, ...rests];
+      out.set(place.map((o) => o.tokens.join("\n")).join("\n\n"), place);
     }
-    out.set(place.map((o) => o.tokens.join("\n")).join("\n\n"), place);
   }
   return [...out.values()];
+}
+
+/** The same when only the finding is there. A scan of its line alone tells which part of it the rule matched. */
+function fromSnippet(f: Finding): Place[] {
+  const { path, snippet, restsOn = [] } = f.location ?? {};
+  if (path === undefined || snippet === undefined) return [];
+  const same = f.kind === "code" ? scanCode(path, snippet).filter((x) => x.fingerprint === f.fingerprint) : [];
+  return [readSnippet(snippet), ...same.flatMap((x) => reportedCode([snippet], 0, x.location!))].map((reported) => [reported, ...restsOn.map(readSnippet)]);
 }
 
 function byFingerprint(findings: readonly Finding[]): Map<string, Finding[]> {
   const out = new Map<string, Finding[]>();
   for (const f of findings) out.set(f.fingerprint, [...(out.get(f.fingerprint) ?? []), f]);
   return out;
+}
+
+/** One string, an escaped sign, or any other sign. */
+const PIECE = /"[^"\\\n]*(?:\\[\s\S][^"\\\n]*)*"|'[^'\\\n]*(?:\\[\s\S][^'\\\n]*)*'|`[^`\\]*(?:\\[\s\S][^`\\]*)*`|\\?[\s\S]/g;
+
+/**
+ * The reported code without the rest of its lines: from where the rule matched
+ * to the bracket that closes the call, and to the next statement or argument
+ * where it is no call. Empty when the end is not found.
+ */
+function reportedCode(raw: readonly string[], from: number, l: Location): Old[] {
+  const code = raw.slice(from, (l.endLine ?? from + 1) + MAX_CALL_LINES).join("\n").slice((l.startColumn ?? 1) - 1);
+  const upTo = (n: number, end: "bracket" | "part"): Old[] => [{ tokens: tokensOf(code.slice(0, n)), end }].filter((o) => o.tokens.length > 0);
+  let depth = 0;
+  let assigned = false;
+  for (const { 0: c, index } of code.matchAll(PIECE)) {
+    const rest = index + c.length;
+    if (c === "(" || c === "[" || c === "{") depth++;
+    else if (c === ")" || c === "]" || c === "}") {
+      if (--depth < 0) return upTo(index, "part");
+      // More of the same expression: a further call, or a value put in what the bracket names.
+      if (depth === 0 && !assigned && !/^(?:\s*\.[\w$]|\s*=(?!=)|[([])/.test(code.slice(rest, rest + 200))) return upTo(rest, "bracket");
+    } else if (depth > 0) continue;
+    else if (c === ";" || (c === "," && /^\s/.test(code.slice(rest, rest + 1)))) return upTo(index, "part");
+    else if (c === "\n" && !/[-=+*%?|&([,:.]\s*$/.test(code.slice(Math.max(0, index - 200), index))) return upTo(index, "part");
+    // The braces of a JSX attribute close it.
+    else if (c === "=" && !/^\s*\{/.test(code.slice(rest, rest + 200))) assigned = true;
+  }
+  return depth === 0 ? upTo(code.length, "part") : [];
 }
 
 /** The lines `from` to `l.endLine`, and those down to where a bracket closes that the reported code opens. */
@@ -90,8 +140,8 @@ function codeLines(raw: readonly string[], from: number, l: Location): Old {
 export function standingLines(root: string, base: string | null, findings: readonly Finding[], always: boolean): Map<string, string> {
   const byPath = new Map<string, Finding[]>();
   for (const f of findings) {
-    const path = findingPath(f);
-    if (path === undefined || !SCANNERS[f.kind] || f.location?.anchor) continue;
+    if (!hasLine(f)) continue;
+    const path = findingPath(f)!;
     if (byPath.has(path)) byPath.get(path)!.push(f);
     else byPath.set(path, [f]);
   }
@@ -119,10 +169,10 @@ export function standingLines(root: string, base: string | null, findings: reado
     const text = was(path);
     const scans = new Map<string, Map<string, Finding[]>>();
     for (const f of list) {
-      if (text !== null && !affordable(f, text, 3 * Math.min(MAX_PLACES, locationsOf(f).length))) continue;
+      if (text !== null && !affordable(f, text, 4 * Math.min(MAX_PLACES, locationsOf(f).length))) continue;
       if (text !== null && !scans.has(f.kind)) scans.set(f.kind, byFingerprint(SCANNERS[f.kind]!(path, text.raw.join("\n"))));
       const lines = text === null ? [] : linesAt(text, f, scans.get(f.kind)!.get(f.fingerprint) ?? []);
-      const olds = lines.length > 0 ? lines : f.location?.snippet !== undefined ? [[f.location.snippet, ...(f.location.restsOn ?? [])].map(readSnippet)] : [];
+      const olds = lines.length > 0 ? lines : fromSnippet(f);
       for (const place of olds) wanted.push({ f, path, lines: place.map((old) => ({ old, files: [], now: 0, before: Math.max(1, text === null ? 0 : standing(text, old)) })) });
     }
   }

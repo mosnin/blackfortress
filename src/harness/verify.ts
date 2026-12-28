@@ -24,7 +24,7 @@ import { HarnessInputError } from "./errors.js";
 import { DEFAULT_COMMAND_TIMEOUT_MS, runPolicyCommand } from "./commands.js";
 import { writeEvidence } from "./evidence.js";
 import { judgeGone } from "./gone.js";
-import { standingLines } from "./oldline.js";
+import { hasLine, standingLines } from "./oldline.js";
 import type { CommandRecord, TargetRecord, VerifyOptions, VerifyResult } from "./types.js";
 import { coverageRank, discovery, displayPath, errorMessage, findingPath, gapsElsewhere, git, gitHead, isCommit, kindFullyCovered, leftOut, readJson, resolveInside, settled } from "./util.js";
 
@@ -286,6 +286,7 @@ export async function verifyFix(opts: VerifyOptions): Promise<VerifyResult> {
     notes.push(...unproven.slice(0, 20).map((t) => `${NO_LONGER_REPORTED}${t}`));
     if (unproven.length > 20) notes.push(`${NO_LONGER_REPORTED}${unproven.length - 20} more`);
   }
+  if (head === null && vanished.some(hasLine)) notes.push("there is no commit to compare with, so only the file of each finding was looked at: a reported line that moved to another file is not seen");
   if (unchangedGaps) {
     const files = after.coverage.flatMap((c) => c.notRead ?? []);
     notes.push(`${files.length} ${files.length === 1 ? "file was" : "files were"} not checked, neither in the baseline nor now, and did not change: ${files.slice(0, 5).map((g) => `${g.path} (${g.reason})`).join(", ")}${files.length > 5 ? ` and ${files.length - 5} more` : ""}`);
