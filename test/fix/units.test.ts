@@ -13,6 +13,7 @@ import { after, before, test } from "node:test";
 import { fetchApi, ghApi, pushedLine, slugFromUrl } from "../../src/fix/github.js";
 import { commitMessage, largeJumps, pullRequestBody, pullRequestTitle } from "../../src/fix/body.js";
 import { FixAbortedError, pickEnv, run, scrub } from "../../src/fix/exec.js";
+import { remoteCommit } from "../../src/fix/git.js";
 import { setJsonString } from "../../src/fix/jsonedit.js";
 import { lockDelta, movedTo, platformChanges, pruneNpmLock, prunePnpmLock, readLock, sourceProblems, type LockModel } from "../../src/fix/lock.js";
 import { overridesPlace, packageJsonProblems, planDeclarations, planExistingOverrides, planNewOverrides, ProjectFiles, workspaceYamlProblems } from "../../src/fix/manifests.js";
@@ -35,6 +36,21 @@ test("names and versions that could be read as options or paths are refused", ()
   for (const n of ["", "-g", "--prefix=x", "../x", "a/b", "a b", "a@1", "@/x", "a;b", "$(x)", "a\nb"]) assert.equal(isPackageName(n), false, n);
   for (const v of ["1.2.3", "0.0.1-rc.1"]) assert.ok(isExactVersion(v), v);
   for (const v of ["1", "1.2", "^1.2.3", "latest", "1.2.3 || 2", "--x", "1.2.3\n"]) assert.equal(isExactVersion(v), false, v);
+});
+
+test("a branch on the remote is told by its whole name", () => {
+  const bare = temp();
+  git(bare, "init", "-q", "--bare");
+  const tree = git(bare, "hash-object", "-t", "tree", "-w", "/dev/null");
+  const [ours, theirs] = ["ours", "theirs"].map((m) => git(bare, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit-tree", tree, "-m", m)) as [string, string];
+  const tip = (): string | null => remoteCommit(git(bare, "ls-remote", "--refs", bare, "refs/heads/main") + "\n", "refs/heads/main");
+  git(bare, "update-ref", "refs/heads/a/refs/heads/main", theirs);
+  git(bare, "update-ref", "refs/tags/refs/heads/main", theirs);
+  assert.equal(tip(), null);
+  git(bare, "update-ref", "refs/heads/main", ours);
+  assert.equal(tip(), ours);
+  assert.equal(remoteCommit("", "refs/heads/main"), null);
+  assert.equal(remoteCommit("warning: main\nzz\trefs/heads/main\n", "refs/heads/main"), null);
 });
 
 test("raising a range keeps its style and never guesses", () => {

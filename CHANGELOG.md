@@ -60,6 +60,7 @@ Manifests and unpinned requirements in test, example, documentation and template
 
 ### Fixed
 
+- `bf fix --open-pr` and `bf fleet` find a branch on the remote by its whole name. Git answers a question about `refs/heads/x` with a branch named `a/refs/heads/x` too, and that answer was taken. Somebody who may push branches could so have a draft pull request opened from a fix branch that held their commit instead of the checked one.
 - A carriage return alone ends a line for the code and configuration rules, and U+2028 or U+2029 ends a line comment in JavaScript. Code after such a comment was taken for part of it.
 - A backtick in a regular expression of Ruby is not taken for a shell command, nor a word in it for a call: `/(parse|eval)$/`.
 - A Kubernetes manifest with quoted keys is checked, and one with `{{ name }}` in a comment is no template. A real template is named in `coverage.incompleteFiles`.

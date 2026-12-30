@@ -317,6 +317,8 @@ describe("bf fix", { concurrency: 4 }, () => {
       gh.pulls.length = 0;
       const other = git(dir, "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "other");
       git(dir, "push", "-q", "--force", "origin", `${other}:refs/heads/${g.branch!}`);
+      // Another branch whose name ends in that one's has our commit. Git lists it first.
+      git(dir, "push", "-q", "origin", `${g.commit!}:refs/heads/a/refs/heads/${g.branch!}`);
       const taken = await bfFix(w, dir, ["--open-pr", "--repo", "acme/widgets"], env);
       assert.match(taken.report.groups[0]!.pullRequest!.error!, /different commit; it was left alone/);
       assert.equal(git(bare, "rev-parse", g.branch!), other);

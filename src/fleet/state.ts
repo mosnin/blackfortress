@@ -10,7 +10,7 @@ import { existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from "n
 import { join } from "node:path";
 import { which } from "../external/which.js";
 import { failureText, pickEnv, run } from "../fix/exec.js";
-import { Git, type GitContext } from "../fix/git.js";
+import { Git, remoteCommit, type GitContext } from "../fix/git.js";
 import { canonicalJsonLine } from "../harness/util.js";
 import { assertNoSymlinkBelow, writeFileNoFollow } from "../safefs.js";
 import { CONFIG_FILE, FleetError, isSlug, parseFleetConfig, slugKey, type FleetConfig } from "./config.js";
@@ -174,10 +174,10 @@ export class StateRepo {
     const r = await this.git.try(["push", "--no-verify", "--porcelain", "origin", `${commit}:${ref}`], { env, timeoutMs: PUSH_TIMEOUT_MS });
     if (r.code !== 0) {
       const now = await this.git.try(["ls-remote", "--refs", "origin", ref], { env });
-      const tip = /^([0-9a-f]{40,64})\t/.exec(now.stdout)?.[1];
+      const tip = remoteCommit(now.stdout, ref);
       // The answer to a push can get lost after the push went through.
       if (tip !== commit) {
-        if (now.code === 0 && tip !== undefined && tip !== this.tip) throw new LostRaceError("another run, or a person, changed the state repository in the meantime");
+        if (now.code === 0 && tip !== null && tip !== this.tip) throw new LostRaceError("another run, or a person, changed the state repository in the meantime");
         throw new Error(`cannot push to the state repository: ${failureText(r, this.git.ctx.env)}`);
       }
     }

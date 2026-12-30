@@ -10,7 +10,7 @@
 
 import { which } from "../external/which.js";
 import { failureText, FixAbortedError, pickEnv, run, scrub } from "./exec.js";
-import { unsafePushConfig, type Git } from "./git.js";
+import { remoteCommit, unsafePushConfig, type Git } from "./git.js";
 import { parseLockBranch, sameButBase, type LockBranch } from "./select.js";
 import { BRANCH_PREFIX, type FixPullRequest, type FixReasonCode, type PullRequestOptions } from "./types.js";
 
@@ -207,9 +207,10 @@ export class Publisher {
 
   /** The commit the remote has for `branch`, or null. */
   async remoteTip(branch: string): Promise<string | null> {
-    const r = await this.git.try(["ls-remote", "--refs", this.remote, `refs/heads/${branch}`], { env: this.env });
+    const ref = `refs/heads/${branch}`;
+    const r = await this.git.try(["ls-remote", "--refs", this.remote, ref], { env: this.env });
     if (r.code !== 0) throw new GithubError(`git ls-remote failed: ${failureText(r, this.git.ctx.env)}`);
-    return /^([0-9a-f]{40,64})\t/.exec(r.stdout)?.[1] ?? null;
+    return remoteCommit(r.stdout, ref);
   }
 
   /** Brings the remote's commit into the object database without moving any ref. */

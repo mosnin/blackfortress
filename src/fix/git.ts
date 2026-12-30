@@ -106,6 +106,19 @@ export class Git {
   }
 }
 
+/**
+ * The commit of `ref` in what `git ls-remote` printed, or null. Git answers a
+ * question about refs/heads/x with every ref whose name ends in that, so a
+ * branch named "a/refs/heads/x" is in the answer too, and comes first.
+ */
+export function remoteCommit(listed: string, ref: string): string | null {
+  for (const line of listed.split("\n")) {
+    const tab = line.indexOf("\t");
+    if (tab !== -1 && line.slice(tab + 1) === ref && /^[0-9a-f]{40,64}$/.test(line.slice(0, tab))) return line.slice(0, tab);
+  }
+  return null;
+}
+
 /** Repository-level settings that would run a program, move credentials or redirect a push. */
 const PUSH_UNSAFE = /^(?:url\..*|credential\..*|core\.(?:sshcommand|askpass|gitproxy|alternaterefscommand)|http\..*(?:proxy|sslverify|sslcainfo|sslcapath|sslkey|sslcert|cookiefile)|http\.(?:proxy|sslverify)|remote\..*\.(?:vcs|receivepack|uploadpack|proxy|mirror)|ssh\..*|protocol\..*)$/is;
 
