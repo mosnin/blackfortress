@@ -364,7 +364,8 @@ export const SECRET_RULES: readonly SecretRule[] = [
     description: `A GitHub personal access, OAuth, app or refresh token is committed. It can read or change repositories with the owner's permissions. ${ROTATE}`,
     severity: "high",
     confidence: 0.95,
-    pattern: /\b(gh[pousr]_[A-Za-z0-9]{36,251}|github_pat_[A-Za-z0-9_]{70,255})\b/dg,
+    // Apps and workflows have been given `ghs_APPID_JWT` since 2026. A JWT may end in a dash, where \b finds no end.
+    pattern: /\b(gh[pousr]_[A-Za-z0-9]{36,251}\b|github_pat_[A-Za-z0-9_]{70,255}\b|gh[pousr]_[A-Za-z0-9]{1,40}_eyJ[A-Za-z0-9_-]{10,500}\.[A-Za-z0-9_-]{10,4000}\.[A-Za-z0-9_-]{10,2000})/dg,
     valueGroup: 1,
     keywords: ["ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_"],
   },
@@ -456,7 +457,7 @@ export const SECRET_RULES: readonly SecretRule[] = [
     description: `An OpenAI API key is committed; usage is billed to its owner. ${ROTATE}`,
     severity: "high",
     confidence: 0.9,
-    pattern: /\b(sk-(?:(?:proj|svcacct|admin)-[A-Za-z0-9_-]{40,}|[A-Za-z0-9]{48}|(?!ant-)[A-Za-z0-9_-]{10,}T3BlbkFJ[A-Za-z0-9_-]{10,}))(?![A-Za-z0-9_-])/dg,
+    pattern: /\b(sk-(?:(?:proj|svcacct|admin)-[A-Za-z0-9_-]{40,}|[A-Za-z0-9]{48}|(?!ant-)[A-Za-z0-9_-]{10,300}T3BlbkFJ[A-Za-z0-9_-]{10,}))(?![A-Za-z0-9_-])/dg,
     valueGroup: 1,
     keywords: ["sk-"],
   },
@@ -550,7 +551,8 @@ export const SECRET_RULES: readonly SecretRule[] = [
     description: "A signed JSON Web Token is committed. If it has not expired it can be replayed as a bearer credential. Remove it and, if it was issued by a live system, revoke it or rotate the signing key.",
     severity: "medium",
     confidence: 0.7,
-    pattern: /\b(eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,})(?![A-Za-z0-9_-])/dg,
+    // The first part has an end, or a long run of beginnings would be searched again from each of them.
+    pattern: /\b(eyJ[A-Za-z0-9_-]{10,2000}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,})(?![A-Za-z0-9_-])/dg,
     valueGroup: 1,
     keywords: ["eyj"],
     assess: assessJwt,

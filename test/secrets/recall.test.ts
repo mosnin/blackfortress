@@ -37,6 +37,8 @@ const VENDORS: Vendor[] = [
   { name: "aws secret", rule: "BF-SECRET-AWS-SECRET-KEY", severity: "critical", variable: "aws_secret_access_key", make: (f) => f.chars(B64, 40) },
   { name: "github classic", rule: "BF-SECRET-GITHUB-TOKEN", severity: "high", make: (f) => "gh" + "p_" + f.chars(ALNUM, 36) },
   { name: "github app", rule: "BF-SECRET-GITHUB-TOKEN", severity: "high", make: (f) => "gh" + "s_" + f.chars(ALNUM, 36) },
+  // Since 2026 Apps and workflows get ghs_APPID_JWT, about 520 characters.
+  { name: "github app, 2026 form", rule: "BF-SECRET-GITHUB-TOKEN", severity: "high", make: (f) => "gh" + "s_1234567_ey" + "J" + f.chars(ALNUM, 33) + ".ey" + "J" + f.chars(ALNUM, 117) + "." + f.chars(ALNUM + "-_", 342) },
   { name: "github fine-grained", rule: "BF-SECRET-GITHUB-TOKEN", severity: "high", make: (f) => "github" + "_pat_" + f.chars(ALNUM, 22) + "_" + f.chars(ALNUM, 59) },
   { name: "gitlab", rule: "BF-SECRET-GITLAB-TOKEN", severity: "high", make: (f) => "glp" + "at-" + f.chars(URLSAFE, 20) },
   { name: "stripe live", rule: "BF-SECRET-STRIPE-LIVE-KEY", severity: "critical", make: (f) => "sk" + "_live_" + f.chars(ALNUM, 24) },
@@ -297,4 +299,23 @@ test("lowered findings say why, and the severity table is unchanged", () => {
   const [f] = scanSecrets("ci.yml", "URL: postgresql://acme:acme@localhost:5432/acme");
   assert.match(f!.description, /Rated low because/);
   for (const v of VENDORS) assert.equal(SECRET_RULES.find((r) => r.id === v.rule)!.severity, v.severity, v.rule);
+});
+
+test("a GitHub App token of the 2026 form is found whole, and its shape in a document is not", () => {
+  const f = new Fake(33);
+  // The signature ends in a dash, where a word has no end.
+  const token = "gh" + "s_1234567_ey" + "J" + f.chars(ALNUM, 33) + ".ey" + "J" + f.chars(ALNUM, 117) + "." + f.chars(ALNUM, 85) + "-";
+  const [hit, ...more] = scanSecrets("src/a.ts", `const t = "${token}";`);
+  assert.deepEqual([hit?.ruleId, hit?.severity, more.length], ["BF-SECRET-GITHUB-TOKEN", "high", 0]);
+  for (const text of ["Tokens look like ghs_APPID_JWT.", "ghs_123_eyJhbGciOi.eyJ.sig", `ghs_1234567_eyJ${"x".repeat(33)}.eyJ${"x".repeat(40)}.${"x".repeat(80)}`]) assert.deepEqual(scanSecrets("README.md", text), [], text.slice(0, 40));
+});
+
+test("long lines of token beginnings are passed over in a moment", () => {
+  for (const unit of ["eyJaaaaaaaaaaa-", "sk-qj-", "sk-proj-", "ghs_a_eyJaaaaaaaaaaa-", "ghs_a_eyJaaaaaaaaaaa.aaaaaaaaaaa-", "glpat-a-", "xoxb-a-", "pypi-AgE-", "sk-ant-api03-"]) {
+    const text = unit.repeat(Math.ceil(400_000 / unit.length));
+    const from = process.cpuUsage();
+    scanSecrets("src/a.ts", text);
+    const { user, system } = process.cpuUsage(from);
+    assert.ok((user + system) / 1e6 < 2, `${unit}: ${(user + system) / 1e6} s`);
+  }
 });
