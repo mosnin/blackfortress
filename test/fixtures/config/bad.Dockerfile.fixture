@@ -1,0 +1,10 @@
+FROM node:latest AS build
+ADD https://example.com/tool.tar.gz /tmp/
+RUN curl -fsSL https://example.com/install.sh | bash
+RUN apt-get update && apt-get install -y git
+ENV DB_PASSWORD=fake-password-for-tests
+ARG API_TOKEN=fake-token-value-0000
+RUN sudo chmod 755 /app
+FROM ubuntu
+COPY --from=build /app /app
+USER root

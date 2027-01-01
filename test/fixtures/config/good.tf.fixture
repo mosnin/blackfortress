@@ -1,0 +1,59 @@
+# private bucket
+resource "aws_s3_bucket" "logs" {
+  bucket = "example-logs"
+  acl    = "private" // explicit
+}
+
+resource "aws_security_group" "web" {
+  name = "web"
+  ingress {
+    from_port   = 443
+    to_port     = 443
+    protocol    = "tcp"
+    cidr_blocks = ["0.0.0.0/0"]
+  }
+  ingress {
+    from_port   = 22
+    to_port     = 22
+    protocol    = "tcp"
+    cidr_blocks = ["10.0.0.0/8"]
+  }
+}
+
+resource "aws_db_instance" "db" {
+  engine              = "postgres"
+  publicly_accessible = false
+  storage_encrypted   = true
+}
+
+resource "aws_iam_policy" "reader" {
+  name   = "reader"
+  policy = <<POLICY
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    { "Effect": "Allow", "Action": "s3:GetObject", "Resource": "*" },
+    { "Effect": "Deny", "Action": "*", "Resource": "*", "Condition": {} }
+  ]
+}
+POLICY
+}
+
+data "aws_iam_policy_document" "doc" {
+  statement {
+    actions   = ["s3:ListBucket"]
+    resources = ["*"]
+  }
+}
+
+resource "google_storage_bucket_iam_member" "team" {
+  bucket = "example"
+  role   = "roles/storage.objectViewer"
+  member = "group:team@example.com"
+}
+
+resource "azurerm_storage_account" "sa" {
+  name                            = "examplesa"
+  allow_nested_items_to_be_public = false
+  https_traffic_only_enabled      = true
+}

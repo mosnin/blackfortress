@@ -1,0 +1,180 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://blackfortress.invalid/schemas/events/scan.completed.json",
+  "title": "com.admetos.blackfortress.scan.completed data",
+  "description": "The data of a finished scan. Ids, hashes and counts only: no file content, advisory text, secret or person.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "scan",
+    "repository",
+    "commit",
+    "schemaVersion",
+    "verdict",
+    "failOn",
+    "coverage",
+    "active",
+    "suppressed",
+    "bySeverity",
+    "resultSha256",
+    "inputSha256",
+    "trigger"
+  ],
+  "properties": {
+    "scan": {
+      "$ref": "#/$defs/scanUrn"
+    },
+    "repository": {
+      "$ref": "#/$defs/repository"
+    },
+    "ref": {
+      "$ref": "#/$defs/ref"
+    },
+    "commit": {
+      "$ref": "#/$defs/commit"
+    },
+    "pullRequest": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "schemaVersion": {
+      "const": "blackfortress.scan.v1"
+    },
+    "verdict": {
+      "enum": [
+        "pass",
+        "fail",
+        "hold"
+      ],
+      "description": "hold: coverage was incomplete, so an absence of findings proves nothing."
+    },
+    "failOn": {
+      "$ref": "#/$defs/severity"
+    },
+    "coverage": {
+      "enum": [
+        "full",
+        "partial"
+      ],
+      "description": "partial when any scanner failed or ran with gaps."
+    },
+    "active": {
+      "$ref": "#/$defs/count"
+    },
+    "suppressed": {
+      "$ref": "#/$defs/count"
+    },
+    "bySeverity": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "critical",
+        "high",
+        "medium",
+        "low",
+        "info"
+      ],
+      "properties": {
+        "critical": {
+          "$ref": "#/$defs/count"
+        },
+        "high": {
+          "$ref": "#/$defs/count"
+        },
+        "medium": {
+          "$ref": "#/$defs/count"
+        },
+        "low": {
+          "$ref": "#/$defs/count"
+        },
+        "info": {
+          "$ref": "#/$defs/count"
+        }
+      }
+    },
+    "resultSha256": {
+      "$ref": "#/$defs/sha256"
+    },
+    "inputSha256": {
+      "$ref": "#/$defs/sha256"
+    },
+    "trigger": {
+      "enum": [
+        "push",
+        "pull_request",
+        "workflow_run",
+        "schedule",
+        "manual"
+      ]
+    }
+  },
+  "$defs": {
+    "repository": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "fullName"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[0-9]{1,20}$"
+        },
+        "fullName": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9-]{1,39}/[A-Za-z0-9._-]{1,100}$"
+        }
+      }
+    },
+    "commit": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{40}$"
+    },
+    "ref": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9._/-]{1,250}$"
+    },
+    "sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "scanUrn": {
+      "type": "string",
+      "maxLength": 256,
+      "pattern": "^urn:admetos:blackfortress:scan:[A-Za-z0-9._~-]{1,128}$"
+    },
+    "findingUrn": {
+      "type": "string",
+      "maxLength": 256,
+      "pattern": "^urn:admetos:blackfortress:finding:[A-Za-z0-9._~-]{1,128}$"
+    },
+    "fingerprint": {
+      "type": "string",
+      "pattern": "^bf1:[0-9a-f]{32}$"
+    },
+    "severity": {
+      "enum": [
+        "critical",
+        "high",
+        "medium",
+        "low",
+        "info"
+      ]
+    },
+    "kind": {
+      "enum": [
+        "dependency",
+        "secret",
+        "code",
+        "config",
+        "license",
+        "policy"
+      ]
+    },
+    "count": {
+      "type": "integer",
+      "minimum": 0
+    }
+  }
+}

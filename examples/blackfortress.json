@@ -1,0 +1,28 @@
+{
+  "failOn": "high",
+  "exclude": ["test/fixtures/**", "docs/examples/**"],
+  "ignores": [
+    {
+      "ruleId": "GHSA-aaaa-bbbb-cccc",
+      "path": "tools/package-lock.json",
+      "reason": "Only used by the release script, which never parses untrusted input. Revisit when the maintainer ships 3.x.",
+      "expires": "2027-06-30",
+      "owner": "platform-team"
+    },
+    {
+      "fingerprint": "bf1:00000000000000000000000000000000",
+      "reason": "False positive: the value is a public test key published in the provider's documentation.",
+      "expires": "2027-03-31",
+      "owner": "security"
+    }
+  ],
+  "licenses": {
+    "deny": ["AGPL-3.0-only", "AGPL-3.0-or-later", "SSPL-1.0", "BUSL-1.1", "CC-BY-NC-4.0"],
+    "allow": ["MIT", "Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "ISC", "0BSD", "Unlicense", "MPL-2.0"]
+  },
+  "scanners": { "disable": [] },
+  "verify": {
+    "commands": ["npm ci --ignore-scripts", "npm test"],
+    "protect": ["e2e/**", "fixtures/golden/**"]
+  }
+}

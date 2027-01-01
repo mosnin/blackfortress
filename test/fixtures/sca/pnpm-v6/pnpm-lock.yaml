@@ -1,0 +1,38 @@
+lockfileVersion: '6.0'
+
+settings:
+  autoInstallPeers: true
+  excludeLinksFromLockfile: false
+
+dependencies:
+  axios:
+    specifier: ^0.21.0
+    version: 0.21.1
+  '@babel/traverse':
+    specifier: 7.20.0
+    version: 7.20.0(supports-color@5.5.0)
+
+packages:
+
+  /axios@0.21.1:
+    resolution: {integrity: sha512-fakeintegrityvalueEEEE==}
+    dependencies:
+      follow-redirects: 1.14.0
+    transitivePeerDependencies:
+      - debug
+    dev: false
+
+  /follow-redirects@1.14.0:
+    resolution: {integrity: sha512-fakeintegrityvalueFFFF==}
+    engines: {node: '>=4.0'}
+    peerDependencies:
+      debug: '*'
+    peerDependenciesMeta:
+      debug:
+        optional: true
+    dev: false
+
+  /@babel/traverse@7.20.0(supports-color@5.5.0):
+    resolution: {integrity: sha512-fakeintegrityvalueGGGG==}
+    engines: {node: '>=6.9.0'}
+    dev: false

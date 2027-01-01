@@ -1,0 +1,27 @@
+# a hardened workload
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: nightly
+spec:
+  schedule: "0 3 * * *"
+  jobTemplate:
+    spec:
+      template:
+        spec:
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 10001
+          volumes:
+            - name: scratch
+              emptyDir: {}
+          containers:
+            - name: job
+              image: "registry.example.com/team/job:1.4.2@sha256:2222222222222222222222222222222222222222222222222222222222222222"
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop: [ALL]
+              resources:
+                limits: {cpu: 250m, memory: 64Mi}

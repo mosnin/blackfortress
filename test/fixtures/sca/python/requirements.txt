@@ -1,0 +1,10 @@
+# Production pins
+Django==3.2.0
+requests[security]==2.25.0 ; python_version >= "3.6"
+PyYAML==5.3.1 \
+    --hash=sha256:0000000000000000000000000000000000000000000000000000000000000000
+zope.interface==5.4.0
+flask>=2.0
+-e git+https://github.com/example/editable.git#egg=editable
+-r requirements-dev.txt
+--index-url https://pypi.org/simple

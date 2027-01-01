@@ -1,0 +1,18 @@
+{
+  "finding": "urn:admetos:blackfortress:finding:fnd_01example",
+  "scan": "urn:admetos:blackfortress:scan:scn_01example",
+  "repository": {
+    "id": "123456789",
+    "fullName": "example-org/example-app"
+  },
+  "fingerprint": "bf1:0123456789abcdef0123456789abcdef",
+  "kind": "dependency",
+  "severity": "high",
+  "ruleId": "GHSA-xxxx-xxxx-xxxx",
+  "cwe": [
+    "CWE-1321"
+  ],
+  "automatable": true,
+  "status": "new",
+  "title": "Prototype pollution in example-lib"
+}

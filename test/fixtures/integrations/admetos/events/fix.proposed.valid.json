@@ -1,0 +1,14 @@
+{
+  "findings": [
+    "urn:admetos:blackfortress:finding:fnd_01example"
+  ],
+  "repository": {
+    "id": "123456789",
+    "fullName": "example-org/example-app"
+  },
+  "pullRequest": 42,
+  "branch": "blackfortress/fix-example",
+  "headCommit": "dddddddddddddddddddddddddddddddddddddddd",
+  "evidenceSha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "verificationScan": "urn:admetos:blackfortress:scan:scn_01example"
+}

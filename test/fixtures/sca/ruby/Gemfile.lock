@@ -1,0 +1,33 @@
+GIT
+  remote: https://github.com/example/private_gem.git
+  revision: 0123456789abcdef0123456789abcdef01234567
+  specs:
+    private_gem (0.1.0)
+
+PATH
+  remote: engines/local_engine
+  specs:
+    local_engine (0.0.1)
+
+GEM
+  remote: https://rubygems.org/
+  specs:
+    actionpack (6.1.0)
+      rack (~> 2.0, >= 2.0.9)
+    nokogiri (1.11.0-x86_64-linux)
+      racc (~> 1.4)
+    rack (2.2.3)
+    racc (1.5.2)
+    rails-html-sanitizer (1.4.0.rc1)
+
+PLATFORMS
+  x86_64-linux
+
+DEPENDENCIES
+  actionpack (~> 6.1)
+  local_engine!
+  nokogiri
+  private_gem!
+
+BUNDLED WITH
+   2.4.10

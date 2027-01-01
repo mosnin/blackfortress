@@ -1,0 +1,18 @@
+name: bad
+on:
+  pull_request_target:
+    types: [opened, synchronize]
+permissions: write-all
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+      - uses: some-org/some-action@v1
+      - name: greet
+        run: |
+          echo "Title: ${{ github.event.pull_request.title }}"
+          echo "token ${{ secrets.DEPLOY_TOKEN }}"
+      - run: echo ${{ github.head_ref }}
